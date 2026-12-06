@@ -1,0 +1,91 @@
+import Foundation
+
+// Team commands (6 Dec 2026): the team's settings, read from its `team.toml` (the file the team
+// scripts already use). Only what the commands need is read: `[team] folder, lead`, `[models]`
+// (`role = "claude <model>"`), `[accounts] full_use`. The reader takes `[section]` headers and
+// `key = value` lines whose value is a quoted string, a number or a boolean; arrays and tables
+// inside values are kept as raw text and never interpreted. O(file size), one pass.
+
+/// One team's settings.
+public struct VmuxTeamConfig: Equatable, Sendable {
+    /// `section.key` to its value (strings unquoted, the rest as written).
+    public var values: [String: String]
+    /// The file it was read from, for messages; empty when built in memory.
+    public var path: String
+
+    /// Settings from explicit values.
+    public init(values: [String: String], path: String = "") {
+        self.values = values
+        self.path = path
+    }
+
+    /// Reads and parses a `team.toml`.
+    public init(contentsOf path: String) throws {
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        self = Self.parse(text, path: path)
+    }
+
+    /// Parses the subset of TOML a team file uses; a line it cannot read is skipped.
+    public static func parse(_ text: String, path: String = "") -> VmuxTeamConfig {
+        var values: [String: String] = [:]
+        var section = ""
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw).trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            if line.hasPrefix("["), !line.hasPrefix("[["), let close = line.firstIndex(of: "]") {
+                section = String(line[line.index(after: line.startIndex)..<close]).trimmingCharacters(in: .whitespaces)
+                continue
+            }
+            guard let equal = line.firstIndex(of: "=") else { continue }
+            let key = line[..<equal].trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty, let value = scalar(String(line[line.index(after: equal)...]).trimmingCharacters(in: .whitespaces)) else { continue }
+            values[section.isEmpty ? key : "\(section).\(key)"] = value
+        }
+        return VmuxTeamConfig(values: values, path: path)
+    }
+
+    /// One value without its quotes or trailing comment; nil for an unterminated string.
+    static func scalar(_ text: String) -> String? {
+        guard let quote = text.first, quote == "\"" || quote == "'" else {
+            let bare = text.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+            return bare.trimmingCharacters(in: .whitespaces)
+        }
+        var out = ""
+        var escaped = false
+        for character in text.dropFirst() {
+            if escaped {
+                out.append(character == "n" ? "\n" : character == "t" ? "\t" : character)
+                escaped = false
+            } else if character == "\\", quote == "\"" {
+                escaped = true
+            } else if character == quote {
+                return out
+            } else {
+                out.append(character)
+            }
+        }
+        return nil
+    }
+
+    // MARK: Settings the commands use
+
+    /// The team's folder (seats/, briefs/, state/), with `~` expanded.
+    public var folder: String? { values["team.folder"].map { ($0 as NSString).expandingTildeInPath } }
+    /// The lead seat's name; `LEAD` when the file names none.
+    public var lead: String { values["team.lead"] ?? "LEAD" }
+    /// The exact Vmux workspace name of the team.
+    public var name: String? { values["team.name"] }
+    /// The fraction of a usage window at which an account counts as full.
+    public var fullUse: Double {
+        guard let text = values["accounts.full_use"], let value = Double(text), value > 0, value <= 1 else { return 0.95 }
+        return value
+    }
+
+    /// The agent and model of a role (`[models] builder = "claude claude-opus-5-5"`).
+    public func model(role: String) -> (agent: String, model: String)? {
+        guard let text = values["models.\(role)"] else { return nil }
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard words.count == 2 else { return nil }
+        return (words[0], words[1])
+    }
+}
