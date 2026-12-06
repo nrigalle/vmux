@@ -21,6 +21,58 @@ extension TerminalController {
         return (trimmed as NSString).expandingTildeInPath
     }
 
+    /// How long a persistent create waits for startup restore to settle. It
+    /// stays under the CLI's 15 s default response timeout, so the caller
+    /// always hears whether the workspace was made.
+    nonisolated static let persistentCreateStartupRestoreWait: TimeInterval = 8.0
+
+    /// Holds a persistent `workspace.create` on its socket worker until the
+    /// pre-launch save of its slot would be accepted. The socket answers
+    /// before startup restore settles, and saves are refused until it does
+    /// (they must not replace the snapshot being restored), so a create sent
+    /// right after launch would otherwise fail. Checks on the main actor every
+    /// 50 ms, at most `persistentCreateStartupRestoreWait` (160 checks); once
+    /// restore has settled it costs one main hop. Returns false on timeout.
+    /// On the main thread it checks once: waiting there would block the very
+    /// restore it waits for.
+    nonisolated func v2AwaitLocalPTYSessionSaveAllowed() -> Bool {
+        let wait = Thread.isMainThread ? 0 : Self.persistentCreateStartupRestoreWait
+        let deadline = Date().addingTimeInterval(wait)
+        while true {
+            let deferred = v2MainSync { AppDelegate.shared?.isLocalPTYSessionSaveDeferred == true }
+            guard deferred else { return true }
+            guard Date() < deadline else { return false }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+
+    /// The async socket lane's form of `v2AwaitLocalPTYSessionSaveAllowed`:
+    /// the same checks and bound, sleeping the task rather than a thread.
+    nonisolated func v2AwaitLocalPTYSessionSaveAllowedAsync() async throws -> Bool {
+        let deadline = Date().addingTimeInterval(Self.persistentCreateStartupRestoreWait)
+        while try await v2MainAsync({ AppDelegate.shared?.isLocalPTYSessionSaveDeferred == true }) {
+            guard Date() < deadline else { return false }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return true
+    }
+
+    /// True for a `workspace.create` that asks for a persistent local terminal,
+    /// the only create whose slot must be saved before its command launches.
+    nonisolated func v2IsPersistentWorkspaceCreate(method: String, params: [String: Any]) -> Bool {
+        method == "workspace.create" && v2Bool(params, "local_persistent_pty") == true
+    }
+
+    /// The reply when startup restore outlasts the persistent-create wait;
+    /// nothing was created, so the caller can retry.
+    nonisolated static func persistentCreateStartupRestoreTimeout() -> V2CallResult {
+        .err(
+            code: "persistence_failed",
+            message: "Startup session restore did not finish; the persistent local terminal was not created",
+            data: nil
+        )
+    }
+
     // Shared workspace-create implementation: the workspace.create command moved
     // to ControlCommandCoordinator, but v2MobileWorkspaceCreate still drives
     // this body for the mobile data-plane create path.

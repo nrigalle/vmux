@@ -4907,6 +4907,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return saveSessionSnapshot(includeScrollback: false, forceSynchronous: true)
     }
 
+    /// True while `saveLocalPTYSessionState` would be refused only because
+    /// startup restore (or a session reopen) has not settled yet: the same
+    /// rule `saveSessionSnapshot` applies. False once the app is terminating,
+    /// since waiting cannot make that save succeed.
+    var isLocalPTYSessionSaveDeferred: Bool {
+        guard !isTerminatingApp else { return false }
+        return Self.shouldSkipSessionSaveDuringStartupTransition(
+            isStartupSessionRestorePending: !didAttemptStartupSessionRestore,
+            isApplyingSessionRestore: isApplyingSessionRestore,
+            includeScrollback: false
+        )
+    }
+
     @discardableResult
     private func saveSessionSnapshot(
         includeScrollback: Bool,

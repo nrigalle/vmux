@@ -3401,6 +3401,14 @@ class TerminalController {
                 diffViewerRegistration = .notNeeded
             }
 
+            // A persistent create saves its slot before launch, and that save
+            // is refused until startup restore settles: wait for it here, off
+            // the main actor, so the restore can finish meanwhile.
+            if v2IsPersistentWorkspaceCreate(method: method, params: params),
+               !v2AwaitLocalPTYSessionSaveAllowed() {
+                return v2Result(id: id, Self.persistentCreateStartupRestoreTimeout())
+            }
+
             let outcome = v2MainSync {
                 self.v2MainActorResponse(
                     request: request,

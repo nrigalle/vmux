@@ -645,6 +645,14 @@ extension TerminalController {
         let diffViewerRegistration: DiffViewerSessionPreparation = method == "browser.open_split"
             ? v2PrepareDiffViewerRegistration(params: bridgedParams)
             : .notNeeded
+        // A persistent create saves its slot before launch, and that save is
+        // refused until startup restore settles: wait for it before the hop.
+        if v2IsPersistentWorkspaceCreate(method: method, params: bridgedParams) {
+            let saveAllowed = try await v2AwaitLocalPTYSessionSaveAllowedAsync()
+            guard saveAllowed else {
+                return v2Result(id: id, Self.persistentCreateStartupRestoreTimeout())
+            }
+        }
         let outcome = try await v2MainAsync {
             let mainParams = request.params.mapValues(\.foundationObject)
             let mainID = request.id?.foundationObject
