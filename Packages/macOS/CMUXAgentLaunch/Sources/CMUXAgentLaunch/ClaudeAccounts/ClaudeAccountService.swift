@@ -164,7 +164,15 @@ public struct ClaudeAccountService: Sendable {
     ///   - inPlaceModel: For a team seat with item 3(b) on, the model a model-only limit
     ///     switches it to in place (``ClaudeAccountEngine/decideInPlace``); nil keeps the
     ///     move-or-park path for every failure.
-    public func handleFailure(transcriptPath: String, session: String, environment: [String: String]?, parking: ClaudeParkedSession, inPlaceModel: String? = nil) -> FailureOutcome {
+    ///   - processStart: When the process that runs the session now started (seconds since
+    ///     1970); a failure record written before it belongs to an earlier process, maybe on
+    ///     another account, and is never charged to this one (6 Dec 2026, 14:33:27Z: a weekly
+    ///     limit hit on `default` at 14:32:09 was charged to slot 1, where the seat had been
+    ///     relaunched at 14:33:18). Nil skips the check.
+    ///   - launchModel: The model the session was launched with (`--model`); a session launched
+    ///     on Fable that now runs Opus goes back to Fable when an account has Fable left (the
+    ///     owner's rule 1). Nil keeps the session's current model as its wish.
+    public func handleFailure(transcriptPath: String, session: String, environment: [String: String]?, parking: ClaudeParkedSession, inPlaceModel: String? = nil, processStart: Double? = nil, launchModel: String? = nil) -> FailureOutcome {
         let pool = store.pool()
         guard !pool.isEmpty else { return .ignored("switch off or no slot folders") }
         let lines = ClaudeUsageReader.tailLines(ofFileAt: transcriptPath)
@@ -188,6 +196,13 @@ public struct ClaudeAccountService: Sendable {
             store.log([ClaudeAccountEvent("ignored", [("session", session), ("reason", "old record"), ("record", failure.recordID)])])
             return .ignored("old record")
         }
+        if store.peekState().decisions[failure.recordID] == nil, engine.predatesProcess(failure, processStart: processStart) {
+            store.log([ClaudeAccountEvent("ignored", [("session", session), ("slot", from.id), ("reason", "record written before the running process started"), ("record", failure.recordID)])])
+            return .ignored("record older than the process")
+        }
+        // The owner's rule 1: a session launched on Fable wants Fable back wherever it is left.
+        let launchFamily = Self.launchFamily(launchModel)
+        let preferred = launchFamily == ClaudeAccountPicker.fableFamily && model != launchFamily ? launchModel.map { (family: ClaudeAccountPicker.fableFamily, model: $0) } : nil
         // Phase 1: mark out first and save it, before anything that can fail or take time.
         let marked = try? store.withState { state -> (FailureOutcome?, [ClaudeAccountEvent]) in
             // A refused or lost move is decided again, a bounded number of times; the account
@@ -215,7 +230,7 @@ public struct ClaudeAccountService: Sendable {
         let decided = try? store.withState { state -> (FailureOutcome, [ClaudeAccountEvent]) in
             // Checked again under the lock: of two movers retrying at once, one wins.
             if let known = state.decisions[failure.recordID], !engine.mayRetry(known, state: state, now: clock()) { return (.alreadyDecided(known), []) }
-            let (decision, target, events) = engine.decide(failure, session: session, from: from, pool: pool, parking: parking, state: &state, now: clock(), model: model)
+            let (decision, target, events) = engine.decide(failure, session: session, from: from, pool: pool, parking: parking, state: &state, now: clock(), model: model, preferred: preferred)
             if let target { return (.move(recordID: failure.recordID, to: target), events) }
             let next = engine.picker.earliestRelease(from: pool, state: state, now: clock())
             return (decision.outcome == .parked ? .parked(recordID: failure.recordID, wakeAt: state.wakeAt, slot: next?.account.id) : .alreadyDecided(decision), events)

@@ -629,7 +629,9 @@ public struct ClaudeAccountEngine: Sendable {
     /// Decides what a failed session does after ``markFailed``: move to an eligible account
     /// other than the failed one, or park until the earliest release. A failure decided
     /// before returns its stored decision unchanged.
-    public func decide(_ failure: ClaudeTurnFailure, session: String, from account: ClaudeAccount, pool: [ClaudeAccount], parking: ClaudeParkedSession, state: inout ClaudeAccountState, now: Double, model: String? = nil) -> (ClaudeAccountDecision, ClaudeAccount?, [ClaudeAccountEvent]) {
+    /// - Parameter preferred: The family and model id the session wants instead of `model`
+    ///   (a Fable launch now on Opus); the move switches to it when the rule places it there.
+    public func decide(_ failure: ClaudeTurnFailure, session: String, from account: ClaudeAccount, pool: [ClaudeAccount], parking: ClaudeParkedSession, state: inout ClaudeAccountState, now: Double, model: String? = nil, preferred: (family: String, model: String)? = nil) -> (ClaudeAccountDecision, ClaudeAccount?, [ClaudeAccountEvent]) {
         let previous = state.decisions[failure.recordID]
         if let known = previous, !mayRetry(known, state: state, now: now) {
             return (known, pool.first { $0.id == known.to }, [])
@@ -642,10 +644,14 @@ public struct ClaudeAccountEngine: Sendable {
         // A model-only limit marked only that model out: the account stays open to the Opus
         // fallback (rule 2), and its model mark already keeps the failed model off it.
         let excluded: Set<String> = previous?.outcome == .parked || Self.isModelOnly(failure, model: model) ? [] : [account.id]
-        if let choice = picker.choose(from: pool, state: state, now: now, excluding: excluded, model: model) {
+        if let choice = picker.choose(from: pool, state: state, now: now, excluding: excluded, model: preferred?.family ?? model) {
             let target = choice.account
             note(session: session, on: target, state: &state)
-            let switched = choice.fallsBackToOpus ? ClaudeAccountPicker.opusModel : nil
+            // The model the respawn runs: Opus on the fallback (unless already Opus), the
+            // preferred model when it is placed, else the session's own.
+            let switched = choice.fallsBackToOpus
+                ? (model == ClaudeAccountPicker.opusFamily ? nil : ClaudeAccountPicker.opusModel)
+                : preferred?.model
             let decision = ClaudeAccountDecision(outcome: .moved, session: session, from: account.id, to: target.id, at: now, attempts: attempt, model: switched)
             state.decisions[failure.recordID] = decision
             state.trim()
@@ -656,12 +662,21 @@ public struct ClaudeAccountEngine: Sendable {
         state.decisions[failure.recordID] = decision
         state.parked.removeAll { $0.session == session }
         var entry = parking
-        entry.model = model ?? parking.model
+        entry.model = preferred?.family ?? model ?? parking.model
         state.parked.append(entry)
         var events = [ClaudeAccountEvent("park", [("session", session), ("from", account.id)])]
         events += armWake(pool: pool, state: &state, now: now, rearm: false)
         state.trim()
         return (decision, nil, events)
+    }
+
+    /// Whether a failure record was written before the process that runs the session now
+    /// started: then an earlier process wrote it (a relaunch or a move since), maybe on
+    /// another account, and it says nothing about this one. One second of slack for the
+    /// kernel's whole-second start time. False when either time is unknown.
+    public func predatesProcess(_ failure: ClaudeTurnFailure, processStart: Double?) -> Bool {
+        guard let processStart, let at = failure.at else { return false }
+        return at < processStart - 1
     }
 
     /// Whether `failure` is a limit of one model family only (``markFailed`` then marked only

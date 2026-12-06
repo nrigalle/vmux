@@ -33,6 +33,18 @@ public enum ClaudeAccountProcessIdentity {
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
         return Int64(info.pbi_start_tvsec)
     }
+
+    /// A process's current working folder, from the kernel; nil for a process of another
+    /// user or one that ended. An adopted session resumes there (its transcript's folder).
+    public static func workingDirectory(of pid: Int32) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafeBytes(of: info.pvi_cdir.vip_path) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return path.isEmpty ? nil : path
+    }
 }
 
 /// A live Claude process found by its command line (14 Nov 2026).
@@ -50,12 +62,16 @@ public struct ClaudeLiveProcess: Equatable, Sendable {
     /// Only ``ClaudeAccountProcessIdentity/keptVariables`` of its environment: the whole
     /// environment holds secrets and is never kept.
     public var environment: [String: String]
+    /// Its command line, program first (kept in memory only): an adopted session resumes
+    /// with the same flags.
+    public var arguments: [String]
 
     /// Creates a live process from explicit values.
-    public init(pid: Int32, startSeconds: Int64, environment: [String: String]) {
+    public init(pid: Int32, startSeconds: Int64, environment: [String: String], arguments: [String] = []) {
         self.pid = pid
         self.startSeconds = startSeconds
         self.environment = environment
+        self.arguments = arguments
     }
 
     /// Whether the process runs in the pane `surfaceID` (the pane's own variable).
@@ -67,8 +83,10 @@ public struct ClaudeLiveProcess: Equatable, Sendable {
 extension ClaudeAccountProcessIdentity {
     /// The variable a Vmux pane gives its processes: the pane's surface id.
     public static let surfaceVariable = "CMUX_SURFACE_ID"
+    /// The variable a Vmux pane gives its processes for its workspace.
+    public static let workspaceVariable = "CMUX_WORKSPACE_ID"
     /// The variables kept from a process's environment: its Claude login and its pane.
-    static let keptVariables: Set<String> = [ClaudeAccountStore.slotVariable, ClaudeAccountStore.chosenVariable, "CLAUDE_CONFIG_DIR", surfaceVariable]
+    static let keptVariables: Set<String> = [ClaudeAccountStore.slotVariable, ClaudeAccountStore.chosenVariable, "CLAUDE_CONFIG_DIR", surfaceVariable, workspaceVariable]
 
     /// Splits the kernel's `KERN_PROCARGS2` block: a 4-byte argument count, the executable
     /// path, padding zeros, that many arguments, then the environment as `KEY=value` strings.
@@ -119,8 +137,23 @@ extension ClaudeAccountProcessIdentity {
         return nil
     }
 
-    /// Every live Claude process that resumes a session, by session id; of two for one
-    /// session, the one started last. The three inputs are injected so tests need no process.
+    /// The session a Claude command line runs: the word after `--resume` or `--session-id`
+    /// (or their `=` forms), when the program's name is `claude`; nil otherwise. A first
+    /// launch names its session with `--session-id` (6 Dec 2026: LEAD-2, started as
+    /// `claude --session-id <id>` with no hooks, was invisible to the rotation).
+    public static func launchedSession(arguments: [String]) -> String? {
+        if let resumed = resumedSession(arguments: arguments) { return resumed }
+        guard let program = arguments.first, (program as NSString).lastPathComponent == "claude" else { return nil }
+        for (index, word) in arguments.enumerated().dropFirst() {
+            if word == "--session-id", index + 1 < arguments.count { return arguments[index + 1] }
+            if word.hasPrefix("--session-id=") { return String(word.dropFirst("--session-id=".count)) }
+        }
+        return nil
+    }
+
+    /// Every live Claude process that runs a session (resumed or first launch), by session
+    /// id; of two for one session, the one started last. The three inputs are injected so
+    /// tests need no process.
     public static func liveClaudeProcesses(
         pids: [Int32],
         read: (Int32) -> (arguments: [String], environment: [String: String])?,
@@ -128,9 +161,9 @@ extension ClaudeAccountProcessIdentity {
     ) -> [String: ClaudeLiveProcess] {
         var found: [String: ClaudeLiveProcess] = [:]
         for pid in pids {
-            guard let process = read(pid), let session = resumedSession(arguments: process.arguments), let started = startSeconds(pid) else { continue }
+            guard let process = read(pid), let session = launchedSession(arguments: process.arguments)?.lowercased(), let started = startSeconds(pid) else { continue }
             if let other = found[session], other.startSeconds >= started { continue }
-            found[session] = ClaudeLiveProcess(pid: pid, startSeconds: started, environment: process.environment)
+            found[session] = ClaudeLiveProcess(pid: pid, startSeconds: started, environment: process.environment, arguments: process.arguments)
         }
         return found
     }
@@ -171,5 +204,44 @@ extension ClaudeAccountProcessIdentity {
                   found.environment[key]?.caseInsensitiveCompare(value) == .orderedSame else { return nil }
             return (pid: pid, environment: found.environment)
         }
+    }
+}
+
+/// Adoption of Claude sessions that run in a Vmux pane without Vmux's hooks (6 Dec 2026, 14:31Z:
+/// LEAD-2 was started as `~/.local/bin/claude --session-id <id> --model claude-fable-5-2`
+/// with no `--settings`, so no hook ever recorded it; at its weekly limit the rotation saw
+/// nothing and the seat sat stopped). The watcher registers such a process in the hook store,
+/// after which it is moved, parked and woken like any session. Pure, except ``transcript``.
+public enum ClaudeAccountAdoption {
+    /// The live processes in a Vmux pane (surface and workspace variables set) whose session
+    /// no hook record tracks, sorted by session id. `tracked` holds lowercased session ids.
+    public static func unmanaged(_ live: [String: ClaudeLiveProcess], tracked: Set<String>) -> [(session: String, process: ClaudeLiveProcess)] {
+        live.filter { session, process in
+            !tracked.contains(session.lowercased())
+                && !(process.environment[ClaudeAccountProcessIdentity.surfaceVariable] ?? "").isEmpty
+                && !(process.environment[ClaudeAccountProcessIdentity.workspaceVariable] ?? "").isEmpty
+        }
+        .map { (session: $0.key, process: $0.value) }
+        .sorted { $0.session < $1.session }
+    }
+
+    /// The transcript of `session` under a Claude config folder: the first
+    /// `<root>/projects/<folder>/<session>.jsonl` that exists, nil when none. One listing of
+    /// the projects folder, O(projects).
+    public static func transcript(session: String, configRoot: URL) -> String? {
+        let projects = configRoot.appendingPathComponent("projects")
+        let folders = (try? FileManager.default.contentsOfDirectory(atPath: projects.path)) ?? []
+        return folders.sorted().lazy
+            .map { projects.appendingPathComponent($0).appendingPathComponent("\(session).jsonl").path }
+            .first { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    /// The `--model` value of a command line (`--model X`, `--model=X`, `-m X`), nil without one.
+    public static func launchModel(arguments: [String]) -> String? {
+        for (index, word) in arguments.enumerated().dropFirst() {
+            if word == "--model" || word == "-m", index + 1 < arguments.count { return arguments[index + 1] }
+            if word.hasPrefix("--model=") { return String(word.dropFirst("--model=".count)) }
+        }
+        return nil
     }
 }

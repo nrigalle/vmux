@@ -274,14 +274,23 @@ extension CMUXCLI {
             captured: record.flatMap { Self.claudeSessionProcess($0) }?.environment ?? record?.launchCommand.map { $0.environment ?? [:] }, event: env
         )
         let account = failedEnvironment.flatMap { store.account(in: $0, pool: store.pool()) }
-        // The same resume on Opus, for a wake that finds no account with Fable left (rule 2).
+        // The model the session was launched with: a Fable launch now on Opus wants Fable back.
+        let launchModel = record?.launchCommand.flatMap { ClaudeAccountAdoption.launchModel(arguments: $0.arguments) }
+        let wantsFable = ClaudeAccountService.launchFamily(launchModel) == ClaudeAccountPicker.fableFamily
+        // When the process that runs the session now started: an older failure record is
+        // another process's (6 Dec 2026: default's limit charged to slot 1 after a relaunch).
+        let processStart = (record.flatMap { Self.claudeSessionProcess($0) }?.pid)
+            .flatMap { ClaudeAccountProcessIdentity.startSeconds(of: $0) }.map(Double.init)
+        // A parked session wakes on the model it wants (its Fable launch), or on Opus when the
+        // wake finds no account with Fable left (rule 2).
+        let parkResume = wantsFable ? claudeResumeCommand(session: session, record: record, message: ClaudeAccountService.movedMessage, model: launchModel) : resume
         let opusResume = claudeResumeCommand(session: session, record: record, message: ClaudeAccountService.movedMessage, model: ClaudeAccountPicker.opusModel)
-        let parking = ClaudeParkedSession(session: session, from: account?.id ?? "?", workspaceID: workspaceId, surfaceID: surfaceId, command: resume, at: Date().timeIntervalSince1970, opusCommand: opusResume)
+        let parking = ClaudeParkedSession(session: session, from: account?.id ?? "?", workspaceID: workspaceId, surfaceID: surfaceId, command: parkResume, at: Date().timeIntervalSince1970, opusCommand: opusResume)
         // The hook can run before Claude flushed the failed record: look again for 5 s.
-        var outcome = service.handleFailure(transcriptPath: transcript, session: session, environment: failedEnvironment, parking: parking, inPlaceModel: inPlace)
+        var outcome = service.handleFailure(transcriptPath: transcript, session: session, environment: failedEnvironment, parking: parking, inPlaceModel: inPlace, processStart: processStart, launchModel: launchModel)
         for _ in 0..<5 where outcome == .ignored("no failed turn at the end of the transcript") {
             Thread.sleep(forTimeInterval: 1)
-            outcome = service.handleFailure(transcriptPath: transcript, session: session, environment: failedEnvironment, parking: parking, inPlaceModel: inPlace)
+            outcome = service.handleFailure(transcriptPath: transcript, session: session, environment: failedEnvironment, parking: parking, inPlaceModel: inPlace, processStart: processStart, launchModel: launchModel)
         }
         switch outcome {
         case let .switchModel(recordID, account, model):
@@ -476,6 +485,7 @@ extension CMUXCLI {
     private func scanClaudeSessions(store: ClaudeAccountStore, connect: () throws -> SocketClient, ignored: inout Set<String>) {
         let service = claudeAccountService(store: store)
         guard !store.pool().isEmpty else { return }
+        Self.adoptUnhookedClaudeSessions(store: store)
         let records = Self.liveClaudeSessionRecords()
         // Install A: the steps that only fix the state come first; none of them types anything.
         Self.refreshVmuxTeams(records)
@@ -648,6 +658,39 @@ extension CMUXCLI {
         return now - newest
     }
 
+    /// Registers in the hook store every Claude process that runs in a Vmux pane without
+    /// Vmux's hooks (launched by an absolute path, or with no `--settings`), so the rotation
+    /// moves, parks and wakes it like any session (6 Dec 2026, 14:31Z: LEAD-2 sat at its weekly
+    /// limit, unseen). Its record is built from the process itself: command line, working
+    /// folder, pane variables, account variables, and its transcript found by session id.
+    /// Logs `adopt` once per session (the record makes it tracked). O(processes + projects).
+    static func adoptUnhookedClaudeSessions(store: ClaudeAccountStore) {
+        let now = Date().timeIntervalSince1970
+        if now - claudeProcessTable.at > 5 { claudeProcessTable = (now, ClaudeAccountProcessIdentity.liveClaudeProcesses()) }
+        let hooks = ClaudeHookSessionStore()
+        let tracked = Set(((try? hooks.withLockedState(persist: false) { Array($0.sessions.keys) }) ?? []).map { $0.lowercased() })
+        let environment = ProcessInfo.processInfo.environment
+        for (session, process) in ClaudeAccountAdoption.unmanaged(claudeProcessTable.table, tracked: tracked) {
+            let home = environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+            let config = process.environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? home + "/.claude"
+            guard let transcript = ClaudeAccountAdoption.transcript(session: session, configRoot: URL(fileURLWithPath: config)),
+                  let surface = process.environment[ClaudeAccountProcessIdentity.surfaceVariable],
+                  let workspace = process.environment[ClaudeAccountProcessIdentity.workspaceVariable] else { continue }
+            let folder = ClaudeAccountProcessIdentity.workingDirectory(of: process.pid)
+            let accountVariables = process.environment.filter { [ClaudeAccountStore.slotVariable, ClaudeAccountStore.chosenVariable, "CLAUDE_CONFIG_DIR"].contains($0.key) }
+            let launch = AgentHookLaunchCommandRecord(
+                executablePath: process.arguments.first, arguments: process.arguments, workingDirectory: folder,
+                environment: accountVariables, capturedAt: now, source: "vmux-account-adopt"
+            )
+            do {
+                _ = try hooks.upsert(sessionId: session, workspaceId: workspace, surfaceId: surface, cwd: folder, transcriptPath: transcript, pid: Int(process.pid), launchCommand: launch)
+                store.log([ClaudeAccountEvent("adopt", [("session", session), ("surface", surface), ("pid", String(process.pid)), ("reason", "no Vmux hooks")])])
+            } catch {
+                store.log([ClaudeAccountEvent("adopt-failed", [("session", session), ("reason", String(describing: error).prefix(120).description)])])
+            }
+        }
+    }
+
     /// The hook store's Claude sessions whose process still runs (pid and start time), with a
     /// transcript and a pane: every workspace, not a fixed list.
     private static func liveClaudeSessionRecords() -> [ClaudeHookSessionRecord] {
@@ -674,7 +717,7 @@ extension CMUXCLI {
     static func claudeProcess(session: String, surfaceID: String) -> ClaudeLiveProcess? {
         let now = Date().timeIntervalSince1970
         if now - claudeProcessTable.at > 5 { claudeProcessTable = (now, ClaudeAccountProcessIdentity.liveClaudeProcesses()) }
-        guard let live = claudeProcessTable.table[session], live.isIn(surfaceID: surfaceID) else { return nil }
+        guard let live = claudeProcessTable.table[session.lowercased()], live.isIn(surfaceID: surfaceID) else { return nil }
         return live
     }
 

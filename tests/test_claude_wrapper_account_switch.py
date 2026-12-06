@@ -91,10 +91,20 @@ def limit_record(record: str, quota: dict[str, object] | None) -> str:
     return json.dumps(line)
 
 
-REAL_LIMIT = limit_record(
-    RECORD,
-    {"status": "rejected", "resetsAt": SLOT1_RESET, "rateLimitType": "seven_day"},
-)
+def real_limit() -> str:
+    """Return slot 1's real weekly limit record, stamped at the call.
+
+    Called after the stand-in for the failed Claude started, as in real use: the mover
+    ignores a record written before the process that runs the session (6 Dec 2026).
+    """
+    quota: dict[str, object] = {
+        "status": "rejected",
+        "resetsAt": SLOT1_RESET,
+        "rateLimitType": "seven_day",
+    }
+    return limit_record(RECORD, quota)
+
+
 BURST_429 = limit_record("aaaaaaaa-0000-4000-8000-000000000429", None)
 LAUNCH_FLAGS = ["--model", "claude-opus-5-5", "--permission-mode", "bypassPermissions"]
 
@@ -594,7 +604,7 @@ def scenario_move(checks: Checks) -> None:
         checks.expect(not app.requests("surface.respawn"), "burst 429: no respawn")
         ignored = any(" ignored " in line for line in log_lines(harness))
         checks.expect(ignored, "burst 429: logged as ignored")
-        run_mover(harness, env, REAL_LIMIT, claude.pid)
+        run_mover(harness, env, real_limit(), claude.pid)
         claude.kill()
         command = respawn_command(checks, app, harness)
         pane_env = respawned_pane_env(harness, env)
@@ -722,25 +732,155 @@ def check_fable_move(
     app: FakeAppSocket,
     env: dict[str, str],
     wanted: tuple[str, str],
+    logged: tuple[str, str | None] = (SESSION, None),
 ) -> None:
-    """Check one Fable move: one respawn, its log line, then the resumed session."""
+    """Check one Fable move: one respawn, its log line, then the resumed session.
+
+    `wanted` is (slot, model); `logged` is (session, the log line's model part), the
+    part by default ` model=<Opus>` for an Opus move.
+    """
     slot, model = wanted
+    session, note = logged
     respawns = app.requests("surface.respawn")
     checks.expect(len(respawns) == 1, f"fable to {slot}: respawns {len(respawns)}")
     params = respawns[0].get("params") if respawns else None
     command = str(params.get("command", "")) if isinstance(params, dict) else ""
-    note = f" model={OPUS}" if model == OPUS else ""
-    line = f"move session={SESSION} from=1 to={slot}{note}"
+    if note is None:
+        note = f" model={OPUS}" if model == OPUS else ""
+    line = f"move session={session} from=1 to={slot}{note}"
     moved = any(line in entry for entry in log_lines(harness))
     checks.expect(moved, f"fable to {slot}: log has {line!r}")
     run(["/bin/sh", "-c", command], respawned_pane_env(harness, env), harness.tmp)
     args = read_text(harness.args_log).splitlines()
     models = [args[i + 1] for i, word in enumerate(args[:-1]) if word == "--model"]
-    resumed = "--resume" in args and args[args.index("--resume") + 1] == SESSION
+    resumed = "--resume" in args and args[args.index("--resume") + 1] == session
     checks.expect(resumed, f"fable to {slot}: resume of the same id, argv {args}")
     checks.expect(models == [model], f"fable to {slot}: --model {models}, want {model}")
     seen = chosen(read_env(harness.env_log))
     checks.expect(seen == (slot, str(harness.accounts / slot)), f"fable: slot {seen}")
+
+
+# The live limit record of 6 Dec 2026, 14:32:09Z (polygon lead, account default), cut to
+# the fields the reader uses; its stamp and reset are set per run.
+LIVE_QUOTA: dict[str, object] = {
+    "status": "rejected",
+    "rateLimitType": "seven_day",
+    "overageStatus": "rejected",
+    "isUsingOverage": False,
+}
+LIVE_LIMIT: dict[str, object] = {
+    "uuid": "cd413674-ff2b-4c5e-b961-7f169fddc8bf",
+    "type": "assistant",
+    "isSidechain": False,
+    "isApiErrorMessage": True,
+    "error": "rate_limit",
+    "apiError": "usage_limit_reached",
+    "message": {"model": "<synthetic>"},
+}
+
+
+def iso_stamp(at: float) -> str:
+    """Return a transcript timestamp (UTC, milliseconds) for `at` seconds since 1970."""
+    return datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def live_limit_transcript(limit_at: float) -> str:
+    """Return an Opus reply then the live weekly limit record, stamped at `limit_at`."""
+    reply = {
+        "uuid": "o-reply",
+        "timestamp": iso_stamp(limit_at - 19),
+        "type": "assistant",
+        "isSidechain": False,
+        "message": {"model": OPUS},
+    }
+    quota = {**LIVE_QUOTA, "resetsAt": int(limit_at) + 2 * 86400}
+    limit = {**LIVE_LIMIT, "timestamp": iso_stamp(limit_at), "quotaLimits": quota}
+    return json.dumps(reply) + "\n" + json.dumps(limit)
+
+
+def scenario_stale_record_after_relaunch(checks: Checks) -> None:
+    """Check 6 Dec 14:33:27Z: a record older than the running process is not charged.
+
+    The seat hit its weekly limit on another account at 14:32:09Z, was relaunched on
+    slot 1 69 s later, and the watcher marked slot 1 out for it and moved it away.
+    """
+    with tempfile.TemporaryDirectory(prefix="vmux-acct-stale-") as directory:
+        harness = build_harness(Path(directory), include_default=False)
+        app = FakeAppSocket(path=harness.tmp / "app.sock")
+        app.start()
+        env = base_env(harness, app.path)
+        write_fable_state(harness.accounts, set())
+        transcript = live_limit_transcript(time.time() - 69)
+        claude = subprocess.Popen(["/bin/sleep", "60"])
+        write_session_record(harness, claude.pid, model=FABLE)
+        run_mover(harness, env, transcript, claude.pid)
+        claude.kill()
+        lines = log_lines(harness)
+        record = LIVE_LIMIT["uuid"]
+        reason = '"record written before the running process started"'
+        line = f"ignored session={SESSION} slot=1 reason={reason} record={record}"
+        checks.expect(any(line in entry for entry in lines), f"stale: no {line!r}")
+        marked = [entry for entry in lines if " mark-out " in entry]
+        checks.expect(not marked, f"stale: slot charged for another's record {marked}")
+        respawns = app.requests("surface.respawn")
+        checks.expect(not respawns, f"stale: moved anyway, {len(respawns)} respawns")
+        app.stop()
+
+
+SLEEPER_C = "#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n"
+ADOPTED = "e6306aa5-41ec-494d-8146-e2f69b6f80da"
+
+
+def start_unhooked_claude(harness: Harness) -> subprocess.Popen[bytes]:
+    """Start a process named claude as the seat was: --session-id, Fable, no hooks.
+
+    A compiled sleeper, so the kernel's argv names `claude` (a script would name its
+    interpreter). It runs in the session's folder with the pane's and slot 1's
+    variables.
+    """
+    binary = harness.tmp / "fakebin/claude"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    compiler = ["/usr/bin/cc", "-x", "c", "-", "-o", str(binary)]
+    subprocess.run(compiler, input=SLEEPER_C.encode(), check=True, timeout=60)
+    argv = [str(binary), "--session-id", ADOPTED, "--model", FABLE]
+    pane = {
+        "CMUX_SURFACE_ID": "P",
+        "CMUX_WORKSPACE_ID": "W",
+        SLOT_VAR: str(harness.accounts / "1"),
+    }
+    return subprocess.Popen(argv, cwd=harness.tmp / "proj", env=pane)
+
+
+def scenario_adopt_unhooked_fable(checks: Checks) -> None:
+    """Check 6 Dec 14:31Z: a Claude with no hooks is adopted and moved back to Fable.
+
+    The seat ran Opus but was launched on Fable; at its weekly limit on slot 1 the
+    watcher adopts it, then moves it to slot 2, which still has Fable, on Fable (slot
+    3 resets sooner but has no Fable left).
+    """
+    with tempfile.TemporaryDirectory(prefix="vmux-acct-adopt-") as directory:
+        harness = build_harness(Path(directory), include_default=False)
+        app = FakeAppSocket(path=harness.tmp / "app.sock")
+        app.start()
+        env = base_env(harness, app.path)
+        write_fable_state(harness.accounts, {"3"})
+        claude = start_unhooked_claude(harness)
+        time.sleep(1.2)
+        folder = harness.tmp / "home/.claude/projects/-proj"
+        folder.mkdir(parents=True, exist_ok=True)
+        text = live_limit_transcript(time.time()) + "\n"
+        (folder / f"{ADOPTED}.jsonl").write_text(text, encoding="utf-8")
+        watcher_env = {**app_env(harness, env)}
+        for key in ("CMUX_CLAUDE_HOOK_STATE_PATH", "VMUX_CLAUDE_ACCOUNTS_DIR"):
+            watcher_env[key] = env[key]
+        watch = [env["REAL_CMUX_CLI"], "claude-account", "watch", "--once"]
+        run(watch, watcher_env, harness.tmp)
+        claude.kill()
+        adopted = any(f"adopt session={ADOPTED}" in line for line in log_lines(harness))
+        checks.expect(adopted, "adopt: the unhooked session was not adopted")
+        logged = (ADOPTED, f" model={FABLE}")
+        check_fable_move(checks, harness, app, env, ("2", FABLE), logged)
+        app.stop()
 
 
 def check_restore_keeps_slot(
@@ -772,7 +912,7 @@ def scenario_move_pane_reused(checks: Checks) -> None:
         write_session_record(harness, gone.pid)
         # The caller's own Claude is alive: it must not stand in for the gone one.
         caller = subprocess.Popen(["/bin/sleep", "60"])
-        run_mover(harness, env, REAL_LIMIT, caller.pid)
+        run_mover(harness, env, real_limit(), caller.pid)
         caller.kill()
         checks.expect(not app.requests("surface.respawn"), "gone: no respawn")
         state = json.loads(read_text(harness.accounts / "state.json") or "{}")
@@ -798,7 +938,7 @@ def scenario_live_run_1(checks: Checks) -> None:
         # The caller's Claude, with a child of its own (an MCP server, say).
         caller = subprocess.Popen(["/bin/sh", "-c", "/bin/sleep 60 & wait"])
         time.sleep(0.3)
-        run_mover(harness, env, REAL_LIMIT, caller.pid, hook_path=False)
+        run_mover(harness, env, real_limit(), caller.pid, hook_path=False)
         for process in (failed, caller):
             process.kill()
         lines = log_lines(harness)
@@ -829,6 +969,8 @@ def main() -> int:
     scenario_live_run_1(checks)
     scenario_install_a(checks)
     scenario_fable_limit(checks)
+    scenario_stale_record_after_relaunch(checks)
+    scenario_adopt_unhooked_fable(checks)
     for failure in checks.failures:
         sys.stdout.write(f"FAIL {failure}\n")
     summary = f"{len(checks.failures)} failed\n" if checks.failures else "PASS\n"
