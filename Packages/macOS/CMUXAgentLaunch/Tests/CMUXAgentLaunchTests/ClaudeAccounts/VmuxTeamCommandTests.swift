@@ -242,31 +242,36 @@ struct VmuxTeamCommandTests {
         return state
     }
 
-    @Test("Team rule: the soonest reset with room wins, even with little headroom, where Vmux's own pick differs")
+    @Test("Team rule = Vmux's own pick: the soonest reset with room wins, even with little headroom")
     func accountRuleSoonestReset() {
         let pool = ["1", "2"].map { ClaudeAccount(id: $0, directory: "/slots/\($0)") }
         let state = Self.accounts(["1": (0.90, 1 * Self.day), "2": (0.20, 5 * Self.day)])
-        let picker = ClaudeAccountPicker()
-        #expect(picker.soonestResetWithRoom(from: pool, state: state, now: Self.now, ceiling: 0.95)?.id == "1")
-        #expect(picker.pick(from: pool, state: state, now: Self.now)?.id == "2")
+        #expect(ClaudeAccountPicker.team(ceiling: 0.95).pick(from: pool, state: state, now: Self.now)?.id == "1")
+        // One rule: the team's picker is Vmux's own with only its full mark set, so both choose alike.
+        #expect(ClaudeAccountPicker().pick(from: pool, state: state, now: Self.now)?.id == "1")
+        #expect(ClaudeAccountPicker.team(ceiling: 0.80).nearlyFull == 0.80)
     }
 
     @Test("Counter-example: an account at the ceiling is skipped even when it resets first; none left gives nil")
     func accountRuleSkipsFull() {
         let pool = ["1", "2"].map { ClaudeAccount(id: $0, directory: "/slots/\($0)") }
-        let picker = ClaudeAccountPicker()
+        let picker = ClaudeAccountPicker.team(ceiling: 0.95)
         let one = Self.accounts(["1": (0.95, 1 * Self.day), "2": (0.50, 5 * Self.day)])
-        #expect(picker.soonestResetWithRoom(from: pool, state: one, now: Self.now, ceiling: 0.95)?.id == "2")
+        #expect(picker.pick(from: pool, state: one, now: Self.now)?.id == "2")
         let both = Self.accounts(["1": (0.99, 1 * Self.day), "2": (0.96, 5 * Self.day)])
-        #expect(picker.soonestResetWithRoom(from: pool, state: both, now: Self.now, ceiling: 0.95) == nil)
-        #expect(picker.soonestResetWithRoom(from: pool, state: one, now: Self.now, ceiling: 0.95, excluding: ["2"]) == nil)
+        #expect(picker.pick(from: pool, state: both, now: Self.now) == nil)
+        #expect(picker.pick(from: pool, state: one, now: Self.now, excluding: ["2"]) == nil)
+        // A lower team ceiling keeps an account Vmux's default mark would still use.
+        let mid = Self.accounts(["1": (0.85, 1 * Self.day), "2": (0.50, 5 * Self.day)])
+        #expect(ClaudeAccountPicker.team(ceiling: 0.80).pick(from: pool, state: mid, now: Self.now)?.id == "2")
+        #expect(ClaudeAccountPicker().pick(from: pool, state: mid, now: Self.now)?.id == "1")
     }
 
     @Test("Equal resets: more headroom wins")
     func accountRuleTieBreak() {
         let pool = ["1", "2"].map { ClaudeAccount(id: $0, directory: "/slots/\($0)") }
         let state = Self.accounts(["1": (0.70, 2 * Self.day), "2": (0.30, 2 * Self.day)])
-        #expect(ClaudeAccountPicker().soonestResetWithRoom(from: pool, state: state, now: Self.now, ceiling: 0.95)?.id == "2")
+        #expect(ClaudeAccountPicker.team(ceiling: 0.95).pick(from: pool, state: state, now: Self.now)?.id == "2")
     }
 
     // MARK: Close guard

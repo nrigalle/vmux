@@ -295,16 +295,17 @@ extension CMUXCLI {
         return Int(line.split(separator: " ").last?.trimmingCharacters(in: CharacterSet(charactersIn: "%")) ?? "")
     }
 
-    /// The account for a new seat by the team rule, or nil when the pool is off or empty (the
-    /// wrapper then picks). Refuses when the pool has no account with room.
+    /// The account for a new seat by Vmux's own account rule (``ClaudeAccountPicker/team(ceiling:)``,
+    /// the team's ceiling as its full mark), or nil when the pool is off or empty (the wrapper
+    /// then picks). Refuses when the pool has no account with room.
     func vmuxTeamAccount(seat: String, model: String, files: VmuxTeamFiles) throws -> ClaudeAccount? {
         let store = ClaudeAccountStore.standard()
         let pool = store.pool()
         guard !pool.isEmpty else { return nil }
         var excluded: Set<String> = []
         if let reserved = files.config.values["accounts.lead_account"], !["", "none"].contains(reserved), seat != files.config.lead { excluded.insert(reserved) }
-        let picked = ClaudeAccountPicker().soonestResetWithRoom(from: pool, state: store.peekState(), now: Date().timeIntervalSince1970,
-                                                               ceiling: files.config.fullUse, excluding: excluded, model: VmuxTeamLaunch.family(of: model))
+        let picked = ClaudeAccountPicker.team(ceiling: files.config.fullUse).pick(from: pool, state: store.peekState(), now: Date().timeIntervalSince1970,
+                                                                                 excluding: excluded, model: VmuxTeamLaunch.family(of: model))
         guard let picked else { Self.vmuxTeamRefuse("open \(seat): no Claude account has room under \(files.config.fullUse) for \(model)") }
         return picked
     }

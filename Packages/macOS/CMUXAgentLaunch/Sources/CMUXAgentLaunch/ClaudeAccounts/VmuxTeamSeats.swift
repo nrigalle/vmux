@@ -246,21 +246,13 @@ public enum VmuxTeamSeats {
 }
 
 extension ClaudeAccountPicker {
-    /// The team rule for a new seat: among eligible accounts (not out, used below `ceiling` in
-    /// every live window), the one whose 7-day window resets soonest (else its soonest window,
-    /// else never), more headroom breaking ties, then pool order. An account with no reading
-    /// counts as no headroom, as in `account_pick.py`. O(accounts x windows).
-    public func soonestResetWithRoom(from pool: [ClaudeAccount], state: ClaudeAccountState, now: Double, ceiling: Double, excluding excluded: Set<String> = [], model: String? = nil) -> ClaudeAccount? {
-        var picker = self
+    /// The picker a team uses for a new seat: Vmux's own order, the one rule of launches, moves
+    /// and wakes (``pick(from:state:now:excluding:model:)``: soonest 7-day reset with room, then
+    /// more room, then pool order), with the team's `[accounts] full_use` as the mark where a
+    /// window counts as full. No second implementation of the order (one account rule).
+    public static func team(ceiling: Double) -> ClaudeAccountPicker {
+        var picker = ClaudeAccountPicker()
         picker.nearlyFull = ceiling
-        var best: (account: ClaudeAccount, reset: Double, room: Double)?
-        for account in pool where !excluded.contains(account.id) {
-            let slot = state.slots[account.id] ?? ClaudeAccountSlotState()
-            guard picker.isEligible(slot, now: now, model: model) else { continue }
-            let room = picker.used(slot, now: now).map { 1 - $0 } ?? 0
-            let reset = picker.weekReset(slot, now: now) ?? .infinity
-            if best == nil || (reset, -room) < (best!.reset, -best!.room) { best = (account, reset, room) }
-        }
-        return best?.account
+        return picker
     }
 }
