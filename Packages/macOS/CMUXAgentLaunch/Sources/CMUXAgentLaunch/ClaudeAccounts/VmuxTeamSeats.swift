@@ -133,37 +133,7 @@ public enum VmuxTeamSeats {
         return found
     }
 
-    /// Why `caller` may not close (or otherwise control) `seat`, nil when it may: a seat
-    /// controls only the panes it opened and their descendants. A caller with no seat name
-    /// (the person's own terminal) and a seat with no recorded parent are not limited.
-    public static func controlRefusal(caller: String?, seat: String, seats: [String: VmuxTeamSeat]) -> String? {
-        guard let caller, !caller.isEmpty, caller != seat, let parent = seats[seat]?.parent, parent != VmuxLedger.none else { return nil }
-        let lineage = ancestors(of: seat, in: seats)
-        if lineage.contains(caller) { return nil }
-        return "\(seat) was opened by \(lineage.joined(separator: " < ")), not by \(caller) or a seat it opened"
-    }
-
-    // MARK: Close guard
-
-    /// Why a seat may not be closed yet, or nil when it may: its `HANDOVER.md` must exist, hold
-    /// something, and be newer than the seat's last ledger line; no open unit is built by it or
-    /// waits on it; and no mailbox line waits undelivered (`undelivered`, the lines past its read
-    /// mark: closing would lose them; TEAM-REVIEW finding 7). `handover` is the file's size and
-    /// modification time (epoch s), nil when absent. O(lines + units).
-    public static func closeRefusal(seat: String, lines: [VmuxLedgerLine], ledger: VmuxLedger, handover: (size: UInt64, modified: Double)?, undelivered: ClosedRange<Int>? = nil) -> String? {
-        guard let handover, handover.size > 0 else { return "\(seat) not closed: seats/\(seat)/HANDOVER.md is missing or empty" }
-        if let last = lines.last(where: { $0.seat == seat }), let moved = epoch(last.when), handover.modified <= moved {
-            return "\(seat) not closed: HANDOVER.md is older than its last ledger event (\(last.unit) \(last.event) at \(last.when))"
-        }
-        for unit in ledger.openUnits where unit.builder == seat || ledger.waitsOn(unit).contains(seat) {
-            return "\(seat) not closed: unit \(unit.name) is open (\(ledger.phase(unit)), waits on \(ledger.waitsOn(unit).joined(separator: ", ")))"
-        }
-        if let undelivered {
-            let which = undelivered.count == 1 ? "line \(undelivered.lowerBound)" : "lines \(undelivered.lowerBound)-\(undelivered.upperBound)"
-            return "\(seat) not closed: mailbox \(which) not delivered yet (deliver them with cmux team deliver \(seat), or mark them read)"
-        }
-        return nil
-    }
+    // Who may close a seat, and when (gate G3), is in VmuxTeamLedger+Rules.swift (unit 3).
 
     // MARK: Unit clocks
 

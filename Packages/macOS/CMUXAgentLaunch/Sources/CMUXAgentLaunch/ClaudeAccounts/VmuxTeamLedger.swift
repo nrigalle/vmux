@@ -68,6 +68,11 @@ public struct VmuxLedgerUnit: Codable, Equatable, Sendable {
     public var startedAt = ""
     /// Each checker's word (`cleared` or `held`) on the staged hash.
     public var verdicts: [String: String] = [:]
+    /// The last staged line's proof path and the sha256 `cmux team` recorded of that file
+    /// (`sha256=` in its note, gate G1); nil before a staged line or when none was recorded
+    /// (a line written by the team scripts). Optional, so an older snapshot still decodes.
+    public var proof: String?
+    public var proofSHA256: String?
 
     /// A unit with no line applied yet.
     public init(name: String) {
@@ -281,6 +286,8 @@ public struct VmuxLedger: Sendable {
     mutating func onStaged(_ unit: inout VmuxLedgerUnit, _ line: VmuxLedgerLine) -> [(seat: String, text: String)] {
         unit.digest = line.digest
         unit.since = line.when
+        unit.proof = line.proof == Self.none ? nil : line.proof
+        unit.proofSHA256 = Self.proofHash(line.note)
         if unit.startedAt.isEmpty { unit.startedAt = line.when }
         unit.started = true
         unit.verdicts = [:]

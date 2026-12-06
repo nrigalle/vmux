@@ -362,7 +362,12 @@ class TeamCommandsTest(unittest.TestCase):
             config=False,
         )
         assert opened.returncode == 0, opened.stderr
-        staged = self.cli("ledger", "u9", "staged", "abc1234", seat="A", config=False)
+        report = self.team / "seats" / "A" / "REPORT.md"
+        _ = report.write_text("PROVED\n- done\n", encoding="utf-8")
+        proof = "seats/A/REPORT.md"
+        staged = self.cli(
+            "ledger", "u9", "staged", "abc1234", proof, seat="A", config=False
+        )
         assert staged.returncode == 0, staged.stderr
         assert "told: O" in staged.stdout
         assert "land it" in (self.team / "seats" / "O" / "MAILBOX.md").read_text()
@@ -399,7 +404,7 @@ class TeamCommandsTest(unittest.TestCase):
         self.register("A")
         refused = self.cli("close", "A")
         assert refused.returncode == 2
-        assert "HANDOVER.md is missing or empty" in refused.stderr
+        assert "HANDOFF.md is missing or empty" in refused.stderr
         self.spec()
         _ = (self.team / "seats" / "A" / "HANDOVER.md").write_text(
             "state", encoding="utf-8"
@@ -443,8 +448,11 @@ class TeamCommandsTest(unittest.TestCase):
             cwd=elsewhere,
         )
         assert opened.returncode == 0, opened.stderr
+        report = self.team / "seats" / "A" / "REPORT.md"
+        _ = report.write_text("PROVED\n- done\n", encoding="utf-8")
+        proof = "seats/A/REPORT.md"
         staged = self.cli(
-            "ledger", "u9", "staged", "abc1234", config=False, cwd=elsewhere
+            "ledger", "u9", "staged", "abc1234", proof, config=False, cwd=elsewhere
         )
         assert "told: O" in staged.stdout, staged.stdout + staged.stderr
 
@@ -468,7 +476,7 @@ class TeamCommandsTest(unittest.TestCase):
         assert records[1]["parent"] is None
 
     def test_close_is_refused_on_another_lineage(self):
-        """A seat closes only panes it opened or their descendants; refusal logged."""
+        """Gate G3: a seat closes only the panes it opened; refusal logged."""
         self.register("A", parent="LEAD-X")
         _ = (self.team / "seats" / "A" / "HANDOVER.md").write_text(
             "x", encoding="utf-8"
@@ -476,7 +484,8 @@ class TeamCommandsTest(unittest.TestCase):
         self.panes((CHILD_B, "B"))
         refused = self.cli("close", "A", seat="B")
         assert refused.returncode == 2
-        assert "A was opened by LEAD-X, not by B or a seat it opened" in refused.stderr
+        refusal = "A was opened by LEAD-X, not by B: only LEAD-X's pane closes it"
+        assert refusal in refused.stderr
         assert "surface.close" not in self.methods()
         log = self.read(self.team / "state" / "team-refusals.log")
         assert "REFUSED close A by B" in log

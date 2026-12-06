@@ -85,17 +85,28 @@ public struct VmuxTeamConfig: Equatable, Sendable {
     /// a running team that does not opt in sees no new Stop hook (lead decision, 6 Dec 2026).
     public var idleGate: Bool { values["watch.idle_gate"]?.lowercased() == "true" }
 
-    /// The free-memory floor a new seat needs, whole percent (`[watch] open_floor_percent`,
-    /// default 45, as the team scripts' `mem_gate.sh`).
-    public var memoryFloor: Int { values["watch.open_floor_percent"].flatMap { Int($0) }.map { max(0, $0) } ?? 45 }
+    /// The free-memory floor of gate G2 when the team sets none, whole percent (lead amendment
+    /// A2, 6 Dec 2026: this Mac runs 7 seats at about 31 % free, so round 2's 45 % refused every
+    /// open).
+    public static let defaultMemoryFloor = 10
+
+    /// The free-memory floor a new seat or build needs, whole percent: the team's own setting
+    /// (`[floors] memory_percent`, else the scripts' `[watch] open_floor_percent`), else
+    /// ``defaultMemoryFloor``.
+    public var memoryFloor: Int {
+        (values["floors.memory_percent"] ?? values["watch.open_floor_percent"]).flatMap { Int($0) }.map { max(0, $0) } ?? Self.defaultMemoryFloor
+    }
 
     /// How many of the last memory trend readings must be above the floor
     /// (`[watch] open_floor_readings`, default 5).
     public var memoryReadings: Int { values["watch.open_floor_readings"].flatMap { Int($0) }.map { max(1, $0) } ?? 5 }
 
-    /// The free disk a new seat needs, GiB: the owner's 15 GiB rule (6 Dec 2026), which a team
-    /// may raise (`[watch] open_min_free_disk_gib`) but never lower.
-    public var diskFloorGiB: Double { max(VmuxTeamLaunch.minimumFreeDiskGiB, values["watch.open_min_free_disk_gib"].flatMap { Double($0) } ?? 0) }
+    /// The free disk a new seat or build needs, GiB: the owner's 15 GiB rule (6 Dec 2026), which
+    /// a team may raise (`[floors] disk_gib`, else `[watch] open_min_free_disk_gib`) but never lower.
+    public var diskFloorGiB: Double {
+        let set = (values["floors.disk_gib"] ?? values["watch.open_min_free_disk_gib"]).flatMap { Double($0) } ?? 0
+        return max(VmuxTeamLaunch.minimumFreeDiskGiB, set)
+    }
 
     /// The agent and model of a role (`[models] builder = "claude claude-opus-5-5"`).
     public func model(role: String) -> (agent: String, model: String)? {

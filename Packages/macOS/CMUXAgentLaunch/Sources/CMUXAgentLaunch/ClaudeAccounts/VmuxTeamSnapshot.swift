@@ -74,7 +74,9 @@ public struct VmuxTeamClosedUnit: Codable, Equatable, Sendable {
 /// One team's state after its logs; see the file comment for what it keeps and why.
 public struct VmuxTeamSnapshot: Codable, Equatable, Sendable {
     /// The format this code writes; a snapshot of another version is rebuilt from the logs.
-    public static let currentVersion = 1
+    /// 2 (unit 3): a unit keeps its staged proof and that file's sha256, so an older snapshot
+    /// is rebuilt once and every staged unit gets them from its log.
+    public static let currentVersion = 2
 
     public var version = Self.currentVersion
     /// The ledger's configured lead the units were replayed with (a team file's `[team] lead`);

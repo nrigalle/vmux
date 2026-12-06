@@ -167,11 +167,15 @@ extension VmuxLedger {
         return "a hash \(lead) lands names the tree it was made on: the note starts base=<tree hash, 12 to 64 hex>, as in \(command) \(unit.name) staged <hash> <proof> 'base=<tree hash>; <what it is>'"
     }
 
-    /// Why this seat cannot clear or hold the given hash.
+    /// Why this seat cannot clear or hold the given hash. Gate G1: never the unit's builder,
+    /// even on a restored state that lists it as a checker (a spec already refuses that); a
+    /// builder that is no checker gets the scripts' own words, so both ledgers agree.
     func verdictFlaws(_ unit: VmuxLedgerUnit, _ line: VmuxLedgerLine) -> [String] {
         var flaws: [String] = []
         if !unit.checkers.contains(line.seat) {
             flaws.append("\(line.seat) is not a checker of unit \(unit.name) (checkers: \(unit.checkers.isEmpty ? "none" : unit.checkers.joined(separator: ", ")))")
+        } else if line.seat == unit.builder {
+            flaws.append("\(line.seat) built unit \(unit.name): a builder never clears or holds its own unit; one of its checkers does")
         }
         if let flaw = hashFlaw(unit, line) { flaws.append("\(flaw): a verdict is on the staged hash") }
         if line.event == "held", line.note == Self.none, line.proof == Self.none { flaws.append("held needs its reason: a proof path or a note") }
@@ -218,5 +222,157 @@ extension VmuxLedger {
         }
         if line.note == Self.none { flaws.append("dropped needs its reason in the note") }
         return flaws
+    }
+}
+
+// MARK: - Gates G1-G3 (DESIGN.md §3, unit 3)
+//
+// Each gate is refused by name, nothing written, with one line saying what would pass. The
+// CLI gathers the facts (a stat, a streamed sha256, one app probe); these functions only judge.
+
+/// What `cmux team` read of a proof file for gate G1: one stat and one streamed sha256,
+/// judged by ``VmuxLedger/stageProofFlaw(_:file:)``.
+public struct VmuxTeamProofFile: Equatable, Sendable {
+    /// The file's path with symlinks resolved, as messages name it.
+    public var path: String
+    /// Size in bytes; nil when no regular file is there.
+    public var size: UInt64?
+    /// Last modification, epoch seconds; nil when no regular file is there.
+    public var modified: Double?
+    /// sha256 of its bytes (64 lower-case hex); nil when it could not be read.
+    public var sha256: String?
+    /// The folders the builder's proof may lie in (its seat folder, its work folder), resolved
+    /// the same way as `path`.
+    public var folders: [String]
+
+    /// The facts of one proof file.
+    public init(path: String, size: UInt64?, modified: Double?, sha256: String?, folders: [String]) {
+        self.path = path
+        self.size = size
+        self.modified = modified
+        self.sha256 = sha256
+        self.folders = folders
+    }
+
+    /// Whether `path` lies under one of `folders` (a whole-component prefix, so `/a/bc` is not
+    /// under `/a/b`).
+    public var inside: Bool {
+        folders.contains { folder in path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/") }
+    }
+}
+
+extension VmuxLedger {
+    /// The word `cmux team` writes in a staged note for its proof's hash.
+    static let proofHashKey = "sha256="
+
+    /// The proof sha256 recorded in a staged note (`sha256=<64 hex>` as a word), or nil.
+    public static func proofHash(_ note: String) -> String? {
+        for word in note.split(whereSeparator: \.isWhitespace) where word.hasPrefix(proofHashKey) {
+            let hex = String(word.dropFirst(proofHashKey.count))
+            if hex.count == 64, isHash(hex) { return hex }
+        }
+        return nil
+    }
+
+    /// The note with `sha256=<hash>` as its last word, replacing any such word already there
+    /// (the tool records the hash, never the writer); a `-` note becomes that word alone.
+    public static func noting(sha256: String, in note: String) -> String {
+        let kept = note == none ? [] : note.split(whereSeparator: \.isWhitespace).filter { !$0.hasPrefix(proofHashKey) }.map(String.init)
+        return (kept + [proofHashKey + sha256]).joined(separator: " ")
+    }
+
+    /// Gate G1 on a `staged` line: it names a proof file that exists, lies in the builder's
+    /// seat folder or work folder, is not empty, was written at or after the unit's start (its
+    /// spec when it never started; ledger times are whole seconds, so a file of that same
+    /// second passes) and could be read. Nil when it holds or the line is no stage. O(folders).
+    public func stageProofFlaw(_ line: VmuxLedgerLine, file: VmuxTeamProofFile?) -> String? {
+        guard line.event == "staged", let unit = units[line.unit] else { return nil }
+        guard line.proof != Self.none, let file else {
+            return "staged needs a proof file of \(line.seat)'s: \(command) \(line.unit) staged <hash> <proof file> '<note>', or cmux team report with seats/\(line.seat)/REPORT.md"
+        }
+        guard let size = file.size, let modified = file.modified else { return "proof \(file.path) does not exist: write it, then stage" }
+        if !file.inside {
+            return "proof \(file.path) lies outside \(line.seat)'s folders (\(file.folders.joined(separator: ", "))): put it in one of them"
+        }
+        if size == 0 { return "proof \(file.path) is empty: write the result and its checks in it, then stage" }
+        let start = unit.startedAt.isEmpty ? unit.openedAt : unit.startedAt
+        if let begun = VmuxTeamSeats.epoch(start), modified < begun {
+            let written = VmuxTeamSeats.stamp(Date(timeIntervalSince1970: modified))
+            return "proof \(file.path) was last written at \(written), before unit \(unit.name) started at \(start): write it for this unit, then stage"
+        }
+        return file.sha256 == nil ? "proof \(file.path) could not be read" : nil
+    }
+
+    /// Gate G1 on a `cleared` line: the file staged as proof still has the sha256 recorded at
+    /// staging. `current` is its sha256 now, nil when it is gone or unreadable. Nil when it
+    /// holds, the line is no clear, or staging recorded no hash (a line of the team scripts).
+    public func clearProofFlaw(_ line: VmuxLedgerLine, current: String?) -> String? {
+        guard line.event == "cleared", let unit = units[line.unit], let recorded = unit.proofSHA256, let proof = unit.proof, current != recorded else { return nil }
+        let now = current.map { "\($0.prefix(12)) now" } ?? "gone or unreadable now"
+        return "the staged proof \(proof) changed since staging (sha256 \(recorded.prefix(12)) then, \(now)): \(unit.builder) stages it again, then check that hash"
+    }
+}
+
+/// What the app said of a recorded seat's pane (`surface.input_state`), for gate G2.
+public enum VmuxTeamPaneProbe: Equatable, Sendable {
+    /// The pane answers: its agent may run.
+    case live
+    /// The app says no such pane (`not_found`).
+    case gone
+    /// Any other answer or none: the pane is not proven gone.
+    case unknown(String)
+}
+
+extension VmuxTeamSeats {
+    /// Gate G2's name rule (TEAM-REVIEW 5): a name an open seat holds opens again only once
+    /// the app says its pane is gone. A live pane, or one the app could not answer for (a NOT
+    /// CONFIRMED seat whose pane runs, an app that timed out), would start a second agent.
+    public static func nameRefusal(seat: String, recorded: VmuxTeamSeat?, probe: VmuxTeamPaneProbe) -> String? {
+        guard let recorded else { return nil }
+        switch probe {
+        case .gone: return nil
+        case .live: return "it already has a pane, \(recorded.surfaceRef): close it first (cmux team close \(seat)) or open another name"
+        case let .unknown(why):
+            return "its recorded pane \(recorded.surfaceRef) is not proven gone (\(why)): open it again once the app answers not_found, or close it first"
+        }
+    }
+
+    /// Gate G3's caller rule (TEAM-REVIEW 8): only the pane of the seat that opened `seat` (its
+    /// parent) closes it, the caller proven by its pane; once that opener is no longer open, the
+    /// team's `lead` (proven too) may. A caller with no seat name (the person's own terminal,
+    /// no pane) and a seat with no recorded opener are not limited. Nil when the caller may.
+    public static func closerRefusal(caller: String?, proven: Bool, seat: String, seats: [String: VmuxTeamSeat], lead: String?) -> String? {
+        guard let caller, !caller.isEmpty, let opener = seats[seat]?.parent, opener != VmuxLedger.none else { return nil }
+        guard proven else { return "TEAM_SEAT=\(caller) is not proven: this command does not run in a pane registered to \(caller) or titled \(caller)" }
+        if caller == opener || (caller == lead && seats[opener] == nil) { return nil }
+        let orphan = lead.map { $0 == opener ? "" : ", or \($0)'s once \(opener) is closed" } ?? ""
+        return "\(seat) was opened by \(opener), not by \(caller): only \(opener)'s pane closes it\(orphan)"
+    }
+
+    /// The design's hand-off file and the team scripts' name for it; `close` takes whichever
+    /// was written last.
+    public static let handoffNames = ["HANDOFF.md", "HANDOVER.md"]
+
+    /// Gate G3: why a seat may not be closed yet, or nil when it may. Its hand-off (`handoff`:
+    /// the file's name, size and modification time, epoch s; nil when neither name exists)
+    /// holds something and is newer than the seat's last ledger line; no open unit is built by
+    /// it or waits on it; no mailbox line waits undelivered (`undelivered`, the lines past its
+    /// read mark: closing would lose them; TEAM-REVIEW 7). O(lines + units).
+    public static func closeRefusal(seat: String, lines: [VmuxLedgerLine], ledger: VmuxLedger, handoff: (name: String, size: UInt64, modified: Double)?,
+                                    undelivered: ClosedRange<Int>? = nil) -> String? {
+        guard let handoff, handoff.size > 0 else {
+            return "\(seat) not closed: seats/\(seat)/HANDOFF.md is missing or empty (HANDOVER.md counts too): \(seat) writes its state, what is left, how to rerun and open risks there first"
+        }
+        if let last = lines.last(where: { $0.seat == seat }), let moved = epoch(last.when), handoff.modified <= moved {
+            return "\(seat) not closed: \(handoff.name) is older than its last ledger event (\(last.unit) \(last.event) at \(last.when)): \(seat) writes it again"
+        }
+        for unit in ledger.openUnits where unit.builder == seat || ledger.waitsOn(unit).contains(seat) {
+            return "\(seat) not closed: unit \(unit.name) is open (\(ledger.phase(unit)), waits on \(ledger.waitsOn(unit).joined(separator: ", "))): clear, land or drop it first"
+        }
+        if let undelivered {
+            let which = undelivered.count == 1 ? "line \(undelivered.lowerBound)" : "lines \(undelivered.lowerBound)-\(undelivered.upperBound)"
+            return "\(seat) not closed: mailbox \(which) not delivered yet (deliver them with cmux team deliver \(seat), or mark them read)"
+        }
+        return nil
     }
 }

@@ -88,7 +88,7 @@ extension CMUXCLI {
         case "adopt": try runVmuxTeamAdopt(words: words, args: args, files: files, client: client)
         case "revive": try runVmuxTeamRevive(words: words, args: args, files: files, client: client)
         case "mcp": try runVmuxTeamMCP(args: args, files: files, client: client)
-        default: try runVmuxTeamClose(words: words, files: files, client: client)
+        default: try runVmuxTeamClose(words: words, args: args, files: files, client: client)
         }
         return true
     }

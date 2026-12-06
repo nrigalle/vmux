@@ -161,7 +161,7 @@ struct VmuxTeamCommandTests {
         #expect(VmuxTeamSeats.closed(registry: "bad line\n").isEmpty)
     }
 
-    @Test("Counter-example: a seat controls only the panes it opened and their descendants")
+    @Test("Counter-example (gate G3, TEAM-REVIEW 8): only the opener's pane closes a seat; the lead once the opener is closed")
     func lineageControl() {
         func seat(_ name: String, parent: String) -> VmuxTeamSeat {
             var made = VmuxTeamSeat(seat: name, workspaceID: "W", surfaceID: name, surfaceRef: name, stableSurfaceID: "-", role: "-", model: "m", account: "1", session: "s", openedAt: "t")
@@ -169,12 +169,13 @@ struct VmuxTeamCommandTests {
             return made
         }
         let seats = ["A": seat("A", parent: "OWNER"), "B": seat("B", parent: "A"), "C": seat("C", parent: "OTHER"), "D": seat("D", parent: "-")]
-        #expect(VmuxTeamSeats.controlRefusal(caller: "OWNER", seat: "B", seats: seats) == nil)
-        #expect(VmuxTeamSeats.controlRefusal(caller: "A", seat: "B", seats: seats) == nil)
-        #expect(VmuxTeamSeats.controlRefusal(caller: "A", seat: "C", seats: seats) == "C was opened by OTHER, not by A or a seat it opened")
-        #expect(VmuxTeamSeats.controlRefusal(caller: "B", seat: "A", seats: seats) == "A was opened by OWNER, not by B or a seat it opened")
-        #expect(VmuxTeamSeats.controlRefusal(caller: nil, seat: "C", seats: seats) == nil)
-        #expect(VmuxTeamSeats.controlRefusal(caller: "A", seat: "D", seats: seats) == nil)
+        let closer = { (caller: String?, seat: String) in VmuxTeamSeats.closerRefusal(caller: caller, proven: true, seat: seat, seats: seats, lead: "OWNER") }
+        #expect(closer("OWNER", "B") == "B was opened by A, not by OWNER: only A's pane closes it, or OWNER's once A is closed")
+        #expect(closer("A", "B") == nil)
+        #expect(closer("A", "C") == "C was opened by OTHER, not by A: only OTHER's pane closes it, or OWNER's once OTHER is closed")
+        #expect(closer("B", "A") == "A was opened by OWNER, not by B: only OWNER's pane closes it")
+        #expect(closer(nil, "C") == nil)
+        #expect(closer("A", "D") == nil)
     }
 
     // MARK: Mailbox read mark
@@ -279,10 +280,10 @@ struct VmuxTeamCommandTests {
     func closeGuard() throws {
         let ledger = VmuxLedger.replay(Self.lines, lead: "VMUX-LEAD")
         let lastMove = try #require(VmuxTeamSeats.epoch("2026-12-06T12:01:00Z"))
-        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: Self.lines, ledger: ledger, handover: nil) == "A not closed: seats/A/HANDOVER.md is missing or empty")
-        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: Self.lines, ledger: ledger, handover: (10, lastMove - 5))?.contains("older than its last ledger event") == true)
-        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: Self.lines, ledger: ledger, handover: (10, lastMove + 5)) == "A not closed: unit u is open (started, waits on A)")
-        #expect(VmuxTeamSeats.closeRefusal(seat: "B", lines: Self.lines, ledger: ledger, handover: (10, lastMove + 5)) == nil)
+        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: Self.lines, ledger: ledger, handoff: nil)?.hasPrefix("A not closed: seats/A/HANDOFF.md is missing or empty") == true)
+        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: Self.lines, ledger: ledger, handoff: ("HANDOVER.md", 10, lastMove - 5))?.contains("older than its last ledger event") == true)
+        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: Self.lines, ledger: ledger, handoff: ("HANDOVER.md", 10, lastMove + 5)) == "A not closed: unit u is open (started, waits on A): clear, land or drop it first")
+        #expect(VmuxTeamSeats.closeRefusal(seat: "B", lines: Self.lines, ledger: ledger, handoff: ("HANDOVER.md", 10, lastMove + 5)) == nil)
     }
 
     @Test("Counter-example (TEAM-REVIEW 7): a seat with an undelivered mailbox line is not closed")
@@ -290,9 +291,9 @@ struct VmuxTeamCommandTests {
         let dropped = Self.lines + [VmuxLedgerLine(when: "2026-12-06T12:02:00Z", unit: "u", seat: "VMUX-LEAD", event: "dropped", digest: "-", proof: "-", note: "not needed")]
         let ledger = VmuxLedger.replay(dropped, lead: "VMUX-LEAD")
         let after = try #require(VmuxTeamSeats.epoch("2026-12-06T12:03:00Z"))
-        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: dropped, ledger: ledger, handover: (10, after), undelivered: 1...1)
+        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: dropped, ledger: ledger, handoff: ("HANDOVER.md", 10, after), undelivered: 1...1)
             == "A not closed: mailbox line 1 not delivered yet (deliver them with cmux team deliver A, or mark them read)")
-        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: dropped, ledger: ledger, handover: (10, after), undelivered: 4...6)?.contains("mailbox lines 4-6") == true)
+        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: dropped, ledger: ledger, handoff: ("HANDOVER.md", 10, after), undelivered: 4...6)?.contains("mailbox lines 4-6") == true)
     }
 
     @Test("A seat whose unit was dropped and whose handover is newer may be closed")
@@ -300,7 +301,7 @@ struct VmuxTeamCommandTests {
         let dropped = Self.lines + [VmuxLedgerLine(when: "2026-12-06T12:02:00Z", unit: "u", seat: "VMUX-LEAD", event: "dropped", digest: "-", proof: "-", note: "not needed")]
         let ledger = VmuxLedger.replay(dropped, lead: "VMUX-LEAD")
         let after = try #require(VmuxTeamSeats.epoch("2026-12-06T12:03:00Z"))
-        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: dropped, ledger: ledger, handover: (10, after)) == nil)
+        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: dropped, ledger: ledger, handoff: ("HANDOVER.md", 10, after)) == nil)
     }
 
     // MARK: Unit clocks
