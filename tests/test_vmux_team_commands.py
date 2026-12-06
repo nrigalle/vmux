@@ -831,7 +831,7 @@ class TeamCommandsTest(unittest.TestCase):
         assert "recorded as open" in opened.stdout, opened.stdout + opened.stderr
         rows = (self.team / "state" / "seats.tsv").read_text().splitlines()
         assert rows[-1].split("\t")[1] == "C1"
-        assert rows[-1].split("\t")[-1] == "P1"
+        assert rows[-1].split("\t")[11] == "P1"  # parent: cell 12 of 14
         (self.team / "seats" / "C1").mkdir(exist_ok=True)
         _ = (self.team / "seats/C1/HANDOVER.md").write_text("done\n", encoding="utf-8")
         forged = {"CMUX_SURFACE_ID": CHILD_A}
@@ -845,6 +845,12 @@ class TeamCommandsTest(unittest.TestCase):
         assert bare.returncode == 2
         assert "C1 was opened by P1, not by X" in bare.stderr, bare.stderr
         assert "surface.close" not in self.methods()
+        # The team store's open gave C1 its unit c1, and gate G3 keeps a seat with
+        # an open unit: P1, its checker, drops it first, and C1 reads that news.
+        drop = ("ledger", "c1", "dropped", "-", "-", "not needed")
+        dropped = self.cli(*drop, seat="P1", agents=(CHILD_A,))
+        assert dropped.returncode == 0, dropped.stdout + dropped.stderr
+        self.mark_read("C1")
         closed = self.cli("close", "C1", seat="", agents=(CHILD_A,))
         assert closed.returncode == 0, closed.stdout + closed.stderr
         assert "CLOSED C1" in closed.stdout

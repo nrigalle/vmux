@@ -341,9 +341,14 @@ extension VmuxTeamSeats {
     /// parent) closes it, the caller proven by its pane; once that opener is no longer open, the
     /// team's `lead` (proven too) may. A caller with no seat name (the person's own terminal,
     /// no pane) and a seat with no recorded opener are not limited. Nil when the caller may.
-    public static func closerRefusal(caller: String?, proven: Bool, seat: String, seats: [String: VmuxTeamSeat], lead: String?) -> String? {
+    /// `unproven` is why the caller's pane did not prove it (team commands round 3), said in
+    /// the refusal; nil keeps the general reason.
+    public static func closerRefusal(caller: String?, proven: Bool, seat: String, seats: [String: VmuxTeamSeat], lead: String?,
+                                     unproven: String? = nil) -> String? {
         guard let caller, !caller.isEmpty, let opener = seats[seat]?.parent, opener != VmuxLedger.none else { return nil }
-        guard proven else { return "TEAM_SEAT=\(caller) is not proven: this command does not run in a pane registered to \(caller) or titled \(caller)" }
+        guard proven else {
+            return "TEAM_SEAT=\(caller) is not proven: \(unproven ?? "this command does not run in a pane registered to \(caller) or titled \(caller)")"
+        }
         if caller == opener || (caller == lead && seats[opener] == nil) { return nil }
         let orphan = lead.map { $0 == opener ? "" : ", or \($0)'s once \(opener) is closed" } ?? ""
         return "\(seat) was opened by \(opener), not by \(caller): only \(opener)'s pane closes it\(orphan)"

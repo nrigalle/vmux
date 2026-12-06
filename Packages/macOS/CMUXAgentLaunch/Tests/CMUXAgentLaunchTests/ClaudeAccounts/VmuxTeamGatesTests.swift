@@ -115,7 +115,7 @@ struct VmuxTeamGatesTests {
         let floor = VmuxTeamConfig(values: [:]).memoryFloor
         let open = { (live: Int, trend: [Int]) in VmuxTeamLaunch.openRefusal(liveFree: live, trend: trend, memoryFloor: floor, freeDiskGiB: 47, diskFloorGiB: 15) }
         #expect(open(31, [30, 31, 29, 33, 31]) == nil)
-        #expect(open(31, [30, 31, 10, 33, 31]) == "free memory 31 % now, lowest of the last 5 readings 10 %; it must be above 10 %")
+        #expect(open(31, [30, 31, 10, 33, 31]) == "free memory 31 % now, lowest of the last 5 readings 10 %; it must be above the 10 % floor (team.toml [watch] open_floor_percent, default 10; [floors] memory_percent overrides it)")
         #expect(open(10, [30, 31]) != nil)
     }
 

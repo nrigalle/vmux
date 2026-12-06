@@ -347,7 +347,7 @@ class GateTest(unittest.TestCase):
         assert "below the 1000000 GiB floor" in disk.stderr
         default = self.cli("floors", config=False)
         said = default.stdout + default.stderr
-        assert "(floor 10 %)" in said or "it must be above 10 %" in said, said
+        assert "(floor 10 %)" in said or "it must be above the 10 % floor" in said, said
 
     # MARK: G3 close
 

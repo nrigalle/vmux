@@ -346,8 +346,8 @@ struct VmuxTeamCommandTests {
         #expect(open(60, [50, 61], 67) == nil)
         #expect(open(60, [], 67) == nil)
         #expect(open(60, [50, 61], 14.9) == "14.9 GiB of disk free, below the 15 GiB floor: free space first")
-        #expect(open(45, [], 67) == "free memory 45 % now; it must be above the 45 % floor (team.toml [watch] open_floor_percent, default 10)")
-        #expect(open(60, [50, 40], 67) == "free memory 60 % now, lowest of the last 2 readings 40 %; it must be above the 45 % floor (team.toml [watch] open_floor_percent, default 10)")
+        #expect(open(45, [], 67) == "free memory 45 % now; it must be above the 45 % floor (team.toml [watch] open_floor_percent, default 10; [floors] memory_percent overrides it)")
+        #expect(open(60, [50, 40], 67) == "free memory 60 % now, lowest of the last 2 readings 40 %; it must be above the 45 % floor (team.toml [watch] open_floor_percent, default 10; [floors] memory_percent overrides it)")
         #expect(open(nil, [], 67)?.contains("could not be read") == true)
         #expect(open(60, nil, 67)?.contains("trend log could not be read") == true)
         #expect(open(60, [], nil) == "the free disk could not be read")
@@ -361,7 +361,7 @@ struct VmuxTeamCommandTests {
     func openMemoryFloorDefault() {
         #expect(VmuxTeamConfig.parse("[team]\nlead = \"L\"\n").memoryFloor == 10)
         let refusal = VmuxTeamLaunch.openRefusal(liveFree: 8, trend: [], memoryFloor: 10, freeDiskGiB: 67, diskFloorGiB: 15)
-        #expect(refusal == "free memory 8 % now; it must be above the 10 % floor (team.toml [watch] open_floor_percent, default 10)")
+        #expect(refusal == "free memory 8 % now; it must be above the 10 % floor (team.toml [watch] open_floor_percent, default 10; [floors] memory_percent overrides it)")
     }
 
     // MARK: Caller proof

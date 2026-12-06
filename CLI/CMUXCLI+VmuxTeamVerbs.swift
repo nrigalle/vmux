@@ -703,7 +703,7 @@ extension CMUXCLI {
             let caller = vmuxTeamCaller(seats: seats, client: client, files: files)
             by = caller.seat ?? "-"
             let lead = files.config.lead ?? files.store.readSnapshot()?.lead?.seat
-            if let flaw = VmuxTeamSeats.closerRefusal(caller: caller.seat, proven: caller.proven, seat: seat, seats: seats, lead: lead) {
+            if let flaw = VmuxTeamSeats.closerRefusal(caller: caller.seat, proven: caller.proven, seat: seat, seats: seats, lead: lead, unproven: caller.why) {
                 Self.vmuxTeamAppend("\(VmuxTeamSeats.stamp()) REFUSED close \(seat) by \(by): \(flaw)\n", to: files.state + "/team-refusals.log")
                 Self.vmuxTeamRefuse("close \(seat): \(flaw)")
             }
