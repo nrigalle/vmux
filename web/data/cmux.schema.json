@@ -633,8 +633,8 @@
         "mcp": {
           "type": "string",
           "enum": ["all", "team", "off"],
-          "default": "team",
-          "description": "Which Claude and Codex launches in cmux terminals get the team tools (cmux team mcp): team only in a pane that belongs to a team, all in every agent launch, off in none. Applies to the next terminal."
+          "default": "all",
+          "description": "Which Claude and Codex launches in cmux terminals get the team tools (cmux team mcp): all in every agent launch, team only in a pane that belongs to a team, off in none. Applies to the next terminal."
         }
       }
     },

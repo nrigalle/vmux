@@ -82,12 +82,13 @@ public struct TerminalSurfaceSpawnPolicy: Sendable {
     /// from the `team.mcp` setting through ``teamMCPMode(_:)``.
     public var teamMCP: String
 
-    /// The `team.mcp` default: the team tools in a pane that belongs to a team only.
-    public static let defaultTeamMCP = "team"
+    /// The `team.mcp` default: the team tools in every agent launch (DESIGN.md §1), so a
+    /// lead in any workspace can start a team by tool.
+    public static let defaultTeamMCP = "all"
 
     /// The exported mode for a `team.mcp` setting value: `all`, `team` or `off` as written
-    /// (case and surrounding spaces ignored); anything else is the default, so a typo never
-    /// attaches the tools everywhere nor silently turns them off.
+    /// (case and surrounding spaces ignored); anything else reads as unset (the default), so
+    /// a typo never turns the tools off silently.
     public static func teamMCPMode(_ setting: String) -> String {
         let mode = setting.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ["all", "team", "off"].contains(mode) ? mode : defaultTeamMCP

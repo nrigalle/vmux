@@ -5,27 +5,27 @@ import Testing
 /// The `team.mcp` export (DESIGN.md §1 MCP server, unit 6): every new terminal gets
 /// `CMUX_TEAM_MCP`, which the agent wrappers read to attach `cmux team mcp`. Counter-examples:
 /// a policy with no mode (the wrappers then attach nothing, the tools are never on by
-/// default), a typo that attaches the tools everywhere, another variable name than the
-/// wrappers read.
+/// default), a default other than `all` (DESIGN.md §1), a typo that turns the tools off,
+/// another variable name than the wrappers read.
 @Suite("TerminalSurfaceTeamMCPPolicy")
 struct TerminalSurfaceTeamMCPPolicyTests {
-    /// The default spawn policy exports `team` under the wrappers' variable.
-    @Test @MainActor func defaultIsTeam() {
+    /// The default spawn policy exports `all` under the wrappers' variable.
+    @Test @MainActor func defaultIsAll() {
         let policy = FakeSpawnPolicyProvider().currentSpawnPolicy()
-        #expect(policy.teamMCP == "team")
+        #expect(policy.teamMCP == "all")
         #expect(TerminalSurface.teamMCPEnvironmentKey == "CMUX_TEAM_MCP")
     }
 
     /// The three modes pass as written (case and spaces ignored); anything else is the default.
     @Test func modesAreNormalized() {
-        let cases = ["all": "all", " OFF ": "off", "team": "team", "everywhere": "team", "": "team", "on": "team"]
+        let cases = ["all": "all", " OFF ": "off", "Team": "team", "everywhere": "all", "": "all", "of": "all"]
         for (setting, mode) in cases {
             #expect(TerminalSurfaceSpawnPolicy.teamMCPMode(setting) == mode, "setting \(setting)")
         }
-        var policy = FakeSpawnPolicyProvider.policy(teamMCP: "ALL")
-        #expect(policy.teamMCP == "all")
-        policy = FakeSpawnPolicyProvider.policy(teamMCP: "sometimes")
+        var policy = FakeSpawnPolicyProvider.policy(teamMCP: "TEAM")
         #expect(policy.teamMCP == "team")
+        policy = FakeSpawnPolicyProvider.policy(teamMCP: "sometimes")
+        #expect(policy.teamMCP == "all")
     }
 }
 

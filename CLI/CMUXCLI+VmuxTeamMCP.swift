@@ -29,6 +29,9 @@ extension CMUXCLI {
         let executable = CommandLine.arguments[0].hasPrefix("/") ? CommandLine.arguments[0] : (Bundle.main.executablePath ?? CommandLine.arguments[0])
         var globals = Self.vmuxTeamMCPGlobals(CommandLine.arguments)
         if !globals.contains(where: { $0 == "--socket" || $0.hasPrefix("--socket=") }) { globals = ["--socket", client.socketPath] + globals }
+        // Lean while idle (on in every agent session by default): each verb connects on its
+        // own, so the app connection the CLI opened for this command is not held.
+        client.close()
         var teamOptions: [String] = []
         for name in ["--config", "--folder"] {
             if let value = optionValue(args, name: name) { teamOptions += [name, value] }
