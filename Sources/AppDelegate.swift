@@ -51,6 +51,28 @@ private enum CmuxThemeNotifications {
     static let reloadConfig = Notification.Name("com.cmuxterm.themes.reload-config")
 }
 
+#if DEBUG
+/// Test hook for the startup restore transition: while the file named by
+/// CMUX_DEBUG_STARTUP_RESTORE_HOLD_FILE exists, every startup restore attempt
+/// waits, as it does while the signing secret is still loading. The fixture
+/// removes the file when it wants restore to go on; after 30 s from the first
+/// check the hold lapses, so a lost file cannot keep a test app stuck.
+@MainActor
+private enum StartupRestoreDebugHold {
+    private static let firstCheck = Date()
+
+    /// True while the hold file exists and the 30 s bound has not passed.
+    static var isHeld: Bool {
+        guard let path = ProcessInfo.processInfo.environment["CMUX_DEBUG_STARTUP_RESTORE_HOLD_FILE"],
+              !path.isEmpty,
+              Date().timeIntervalSince(firstCheck) < 30 else {
+            return false
+        }
+        return FileManager.default.fileExists(atPath: path)
+    }
+}
+#endif
+
 struct WorkspaceGroupNewWorkspaceTarget {
     let groupId: UUID
     let referenceWorkspaceId: UUID
@@ -4124,6 +4146,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     @discardableResult
     private func attemptStartupSessionRestoreIfNeeded(primaryWindow: NSWindow) -> Bool {
         guard !didAttemptStartupSessionRestore else { return false }
+#if DEBUG
+        // Test hook: holds every attempt back the way a slow signing-secret
+        // read below does, so a fixture can reach the socket inside the startup
+        // transition (CMUX_DEBUG_STARTUP_RESTORE_HOLD_FILE); retried every 100 ms.
+        if StartupRestoreDebugHold.isHeld {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak primaryWindow] in
+                guard let self, let primaryWindow else { return }
+                self.attemptStartupSessionRestoreAndSaveIfNeeded(primaryWindow: primaryWindow)
+            }
+            return false
+        }
+#endif
         guard SurfaceResumeApprovalStore.signingSecretIsReady else {
             SurfaceResumeApprovalStore.whenSigningSecretReady { [weak self, weak primaryWindow] in
                 DispatchQueue.main.async {

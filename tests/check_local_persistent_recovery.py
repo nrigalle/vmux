@@ -1,7 +1,7 @@
 """Prove persistent terminals come back after a Mac restart and leave no orphans.
 
 Usage: python3 tests/check_local_persistent_recovery.py APP
-       [--install-daemon DAEMON] [--plain]
+       [--install-daemon DAEMON] [--plain] [--hold-startup-restore]
 
 APP is copied with its own bundle id, profile, socket and daemon socket folder,
 so nothing touches an installed Vmux. One run takes about a minute:
@@ -17,6 +17,10 @@ so nothing touches an installed Vmux. One run takes about a minute:
    sweep: the orphan's daemon and agent end and its folder is removed.
 --plain is the control: an ordinary workspace, quit, relaunch, same resume
 check (a plain surface's agent dies with the app, so step 4 kills nothing).
+--hold-startup-restore holds the first launch's startup restore back (a Debug
+build's test hook, the model of a slow signing-secret read) until 2 s after the
+step 2 create was sent, so that create always lands inside the startup
+transition; the app must wait for restore instead of failing the create.
 Prints one RESULT line per verdict and exits 1 when any verdict is False.
 """
 
@@ -31,10 +35,15 @@ import signal
 import secrets
 import plistlib
 import tempfile
+import threading
 import subprocess
 
 from pathlib import Path
 from collections.abc import Callable
+
+# With --hold-startup-restore, seconds between sending the step 2 create and
+# letting startup restore go on: a create that fails at once fails well before.
+HOLD_RELEASE_SECONDS = 2.0
 
 MOCK_CLAUDE = """
 import json, os, subprocess, sys
@@ -339,6 +348,7 @@ def start_agent(app: TaggedApp, session: str, *, persistent: bool) -> tuple[str,
     wrapped = f"/bin/sh -c {shlex.quote(inner)}"
     command = shlex.join(["/bin/sh", "-c", login, "vmux-recovery", wrapped])
     options = ["--persistent"] if persistent else []
+    began = time.monotonic()
     created = app.cli(
         "--json",
         "--id-format",
@@ -355,6 +365,8 @@ def start_agent(app: TaggedApp, session: str, *, persistent: bool) -> tuple[str,
         "true",
         *options,
     )
+    took = time.monotonic() - began
+    report(f"workspace create exited {created.returncode} in {took:.1f} s")
     assert created.returncode == 0, created.stderr
     reply = json.loads(created.stdout)
     return reply["workspace_id"], reply["surface_id"]
@@ -526,6 +538,14 @@ def clean_up(app: TaggedApp) -> None:
         )
 
 
+def hold_startup_restore(app: TaggedApp) -> Path:
+    """Create the file a Debug app's startup restore waits on; return it."""
+    hold = app.scratch / "restore-hold"
+    hold.touch()
+    app.env["CMUX_DEBUG_STARTUP_RESTORE_HOLD_FILE"] = str(hold)
+    return hold
+
+
 def main() -> int:
     """Run the recovery checks once on a private copy of APP."""
     source = Path(sys.argv[1]).resolve(strict=True)
@@ -535,6 +555,7 @@ def main() -> int:
     if "--install-daemon" in arguments:
         given = arguments[arguments.index("--install-daemon") + 1]
         installed = Path(given).resolve(strict=True)
+    hold_restore = "--hold-startup-restore" in arguments
     with tempfile.TemporaryDirectory(prefix="vmux-rec-", dir="/private/tmp") as folder:
         scratch = Path(folder)
         app = TaggedApp(source, scratch)
@@ -543,8 +564,13 @@ def main() -> int:
         session = str(uuid.uuid4())
         mock = make_mock_claude(scratch, session)
         app.prepare(installed, mock)
+        hold = hold_startup_restore(app) if hold_restore else None
         try:
             app.launch()
+            if hold is not None:
+                # The step 2 create goes out next; restore resumes after it.
+                release = threading.Timer(HOLD_RELEASE_SECONDS, hold.unlink)
+                release.start()
             results += run_restart(app, mock, session, plain=plain)
         finally:
             clean_up(app)
