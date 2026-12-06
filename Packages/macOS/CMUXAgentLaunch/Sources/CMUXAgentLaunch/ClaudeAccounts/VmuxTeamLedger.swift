@@ -60,6 +60,12 @@ public struct VmuxLedgerUnit: Equatable, Sendable {
     public var checkers: [String] = []
     /// The units this one waits for (`after=` in its spec).
     public var after: [String] = []
+    /// Unit clocks from the spec, minutes: `first=` (to its start), `max=` (start to close).
+    public var firstLimit: Double?
+    public var maxLimit: Double?
+    /// When it was first opened and first started (ledger times).
+    public var openedAt = ""
+    public var startedAt = ""
     /// Each checker's word (`cleared` or `held`) on the staged hash.
     public var verdicts: [String: String] = [:]
 
@@ -186,7 +192,10 @@ public struct VmuxLedger: Sendable {
         let orders: [(seat: String, text: String)]
         switch line.event {
         case "spec": orders = onSpec(&unit, line)
-        case "start": unit.started = true; orders = []
+        case "start":
+            unit.started = true
+            if unit.startedAt.isEmpty { unit.startedAt = line.when }
+            orders = []
         case "staged": orders = onStaged(&unit, line)
         case "cleared":
             unit.verdicts[line.seat] = "cleared"
@@ -226,7 +235,7 @@ public struct VmuxLedger: Sendable {
         var words: [String] = []
         for word in note.split(whereSeparator: \.isWhitespace) {
             let parts = word.split(separator: "=", maxSplits: 1).map(String.init)
-            if parts.count == 2, ["builder", "checkers", "lander", "after"].contains(parts[0]), !parts[1].isEmpty {
+            if parts.count == 2, ["builder", "checkers", "lander", "after", "first", "max"].contains(parts[0]), !parts[1].isEmpty {
                 seats[parts[0]] = parts[1]
             } else {
                 words.append(String(word))
@@ -247,6 +256,9 @@ public struct VmuxLedger: Sendable {
         unit.builder = seats["builder"] ?? ""
         unit.checkers = Self.names(seats["checkers"] ?? "")
         unit.after = Self.names(seats["after"] ?? "")
+        unit.firstLimit = seats["first"].flatMap(Double.init)
+        unit.maxLimit = seats["max"].flatMap(Double.init)
+        if unit.openedAt.isEmpty { unit.openedAt = line.when }
         unit.lander = Self.names(seats["lander"] ?? lead ?? line.seat).joined()
         unit.author = line.seat
         unit.since = line.when
@@ -260,6 +272,7 @@ public struct VmuxLedger: Sendable {
     mutating func onStaged(_ unit: inout VmuxLedgerUnit, _ line: VmuxLedgerLine) -> [(seat: String, text: String)] {
         unit.digest = line.digest
         unit.since = line.when
+        if unit.startedAt.isEmpty { unit.startedAt = line.when }
         unit.started = true
         unit.verdicts = [:]
         return handoff(&unit, when: line.when)

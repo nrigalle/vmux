@@ -693,7 +693,7 @@ extension CMUXCLI {
 
     /// The hook store's Claude sessions whose process still runs (pid and start time), with a
     /// transcript and a pane: every workspace, not a fixed list.
-    private static func liveClaudeSessionRecords() -> [ClaudeHookSessionRecord] {
+    static func liveClaudeSessionRecords() -> [ClaudeHookSessionRecord] {
         let sessions = (try? ClaudeHookSessionStore().withLockedState(persist: false) { Array($0.sessions.values) }) ?? []
         return sessions.filter { $0.transcriptPath != nil && !$0.surfaceId.isEmpty && !$0.workspaceId.isEmpty && claudeSessionProcess($0) != nil }
             .sorted { $0.sessionId < $1.sessionId }
@@ -1456,16 +1456,32 @@ extension CMUXCLI {
             }
             let stopped = try? teams.stop(workspaceID: workspace, now: Date().timeIntervalSince1970)
             print(stopped.flatMap { $0 }.map { "team \"\($0.name)\" stopped" } ?? "no team is started in this workspace")
-        case "start":
+        case "idle-gate":
+            runVmuxTeamIdleGate(args: Array(commandArgs.dropFirst()))
+        case "start", "open", "send", "deliver", "ledger", "idle", "ls", "wait", "close":
+            // These need the app socket (`runVmuxTeamManagement`, `runVmuxTeamStart`).
             return false
         default:
-            print("usage: cmux team start --plan <file> [--no-opus-on-fable-limit] | stop | status | label")
+            print(Self.vmuxTeamUsage)
         }
         return true
     }
 
-    /// `cmux team start --plan <file> [--name <name>] [--no-opus-on-fable-limit]`: the calling
-    /// pane becomes the lead of its workspace's team.
+    /// Every `cmux team` verb, one line each.
+    static let vmuxTeamUsage = """
+    usage: cmux team start --plan <file> [--config <team.toml>] [--no-opus-on-fable-limit] | stop | status | label
+           cmux team open <SEAT> [--model <m> | --role <role>] [--brief <file>] [--workspace <id>] [--timeout <s>]
+           cmux team send <SEAT> <text> [--if-idle] [--wait [--timeout <s>]]   (a mailbox line, then deliver)
+           cmux team wait [--children any|all|<SEAT>] [--timeout <s>]          (returns on a child's news)
+           cmux team deliver <SEAT>          (types the undelivered mailbox lines once, proven)
+           cmux team ledger <unit> <event> [hash] [proof] [note] | ledger show | ledger ready
+           cmux team idle [--minutes <n>]    | ls [--json]   (one status record per seat)
+           cmux team close <SEAT>
+           (all read --config, else $VMUX_TEAM_CONFIG, else the started team's file, else run on defaults in --folder or here)
+    """
+
+    /// `cmux team start --plan <file> [--config <team.toml>] [--name <name>] [--no-opus-on-fable-limit]`:
+    /// the calling pane becomes the lead of its workspace's team.
     func runVmuxTeamStart(commandArgs: [String], client: SocketClient) throws {
         let env = ProcessInfo.processInfo.environment
         guard let workspace = env["CMUX_WORKSPACE_ID"], !workspace.isEmpty, let surface = env["CMUX_SURFACE_ID"], !surface.isEmpty,
@@ -1482,7 +1498,13 @@ extension CMUXCLI {
         }
         let team = VmuxTeam(name: name ?? "Vmux team", leadStableSurfaceID: stable, leadSurfaceID: surface, workspaceID: workspace,
                             planPath: absolute, startedAt: Date().timeIntervalSince1970,
-                            opusOnFableLimit: commandArgs.contains("--no-opus-on-fable-limit") ? false : nil)
+                            opusOnFableLimit: commandArgs.contains("--no-opus-on-fable-limit") ? false : nil,
+                            configPath: try optionValue(commandArgs, name: "--config").map { path in
+                                let full = ((path as NSString).expandingTildeInPath as NSString).standardizingPath
+                                let absolute = full.hasPrefix("/") ? full : FileManager.default.currentDirectoryPath + "/" + full
+                                guard FileManager.default.isReadableFile(atPath: absolute) else { throw CLIError(message: "cmux team start: cannot read the team file \(absolute)") }
+                                return absolute
+                            })
         do {
             try VmuxTeamStore.standard().start(team)
         } catch VmuxTeamError.otherLead(let other, let lead) {

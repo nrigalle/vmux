@@ -121,6 +121,63 @@ public enum VmuxTeamSeats {
         return nil
     }
 
+    // MARK: Unit clocks
+
+    /// One reading of this computer's clocks: when (epoch s), which boot (its boot time) and
+    /// the seconds slept since that boot (continuous minus absolute machine time).
+    public struct ClockReading: Equatable, Sendable {
+        public var at: Double
+        public var boot: Double
+        public var slept: Double
+
+        /// A reading from explicit values.
+        public init(at: Double, boot: Double, slept: Double) {
+            self.at = at
+            self.boot = boot
+            self.slept = slept
+        }
+    }
+
+    /// Seconds awake between `from` and `now`: the span less the sleep counted since the last
+    /// reading at or before `from` in the same boot. With no such reading the whole span counts
+    /// (the clock cannot prove sleep it did not see). O(readings).
+    public static func awake(from: Double, now: ClockReading, readings: [ClockReading]) -> Double {
+        let span = max(0, now.at - from)
+        guard let base = readings.filter({ $0.boot == now.boot && $0.at <= from }).max(by: { $0.at < $1.at }) else { return span }
+        return max(0, span - max(0, now.slept - base.slept))
+    }
+
+    /// The units over a clock: not started `first=` minutes after the spec, or open `max=`
+    /// minutes after its start, counting only time awake. One line each: `unit: why`.
+    public static func stalled(ledger: VmuxLedger, now: ClockReading, readings: [ClockReading]) -> [String] {
+        ledger.openUnits.compactMap { unit in
+            if !unit.started, let first = unit.firstLimit, let opened = epoch(unit.openedAt) {
+                let minutes = awake(from: opened, now: now, readings: readings) / 60
+                if minutes > first { return "\(unit.name): not started \(Int(minutes)) min after its spec (first=\(Int(first)))" }
+            }
+            if unit.started, let limit = unit.maxLimit, let started = epoch(unit.startedAt) {
+                let minutes = awake(from: started, now: now, readings: readings) / 60
+                if minutes > limit { return "\(unit.name): open \(Int(minutes)) min since its start (max=\(Int(limit)))" }
+            }
+            return nil
+        }
+    }
+
+    // MARK: Idle gate
+
+    /// The unit a seat may not go idle on yet, with the reason given back to it, or nil: the
+    /// first open unit it builds that has no staged or held event (phase `spec` or `started`)
+    /// and no unmet `after=`, unless the seat was already stopped once for that unit (`gated`).
+    /// A check on a ledger fact, never on prose; once per unit, so a seat is never held in a loop.
+    public static func idleGate(seat: String, ledger: VmuxLedger, gated: Set<String>) -> (unit: String, reason: String)? {
+        for unit in ledger.openUnits where unit.builder == seat && !gated.contains(unit.name) && ledger.blockers(unit).isEmpty {
+            let phase = ledger.phase(unit)
+            guard phase == "spec" || phase == "started" else { continue }
+            return (unit.name, "unit \(unit.name) is still open on you (\(phase)) with no staged or held event: stage it with \(ledger.command) \(unit.name) staged <hash> <proof>, or say why with \(ledger.command) \(unit.name) decide - - \"<question>\"; this stop is refused once")
+        }
+        return nil
+    }
+
     // MARK: Idle verdict
 
     /// What a seat is doing, from the facts the CLI gathered.

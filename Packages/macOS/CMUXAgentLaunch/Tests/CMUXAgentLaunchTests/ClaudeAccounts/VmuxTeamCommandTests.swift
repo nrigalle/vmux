@@ -231,6 +231,42 @@ struct VmuxTeamCommandTests {
         #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: dropped, ledger: ledger, handover: (10, after)) == nil)
     }
 
+    // MARK: Unit clocks
+
+    @Test("Counter-example: a unit over first= or max= is stalled, but time the computer slept is not counted")
+    func unitClocks() throws {
+        let t0 = try #require(VmuxTeamSeats.epoch("2026-12-06T12:00:00Z"))
+        let spec = VmuxLedgerLine(when: "2026-12-06T12:00:00Z", unit: "u", seat: "O", event: "spec", digest: "-", proof: "-", note: "builder=A checkers=- first=10 max=60 x")
+        var ledger = VmuxLedger.replay([spec], lead: nil)
+        let base = VmuxTeamSeats.ClockReading(at: t0 - 1, boot: 100, slept: 50)
+        let awakeNow = VmuxTeamSeats.ClockReading(at: t0 + 15 * 60, boot: 100, slept: 50)
+        #expect(VmuxTeamSeats.stalled(ledger: ledger, now: awakeNow, readings: [base]) == ["u: not started 15 min after its spec (first=10)"])
+        // Ten of those fifteen minutes were slept: five awake, under first=10.
+        let slept = VmuxTeamSeats.ClockReading(at: t0 + 15 * 60, boot: 100, slept: 50 + 600)
+        #expect(VmuxTeamSeats.stalled(ledger: ledger, now: slept, readings: [base]).isEmpty)
+        // Another boot: the counter restarted, the whole span counts.
+        let rebooted = VmuxTeamSeats.ClockReading(at: t0 + 15 * 60, boot: 200, slept: 0)
+        #expect(VmuxTeamSeats.stalled(ledger: ledger, now: rebooted, readings: [base]).count == 1)
+        _ = ledger.apply(VmuxLedgerLine(when: "2026-12-06T12:05:00Z", unit: "u", seat: "A", event: "start", digest: "-", proof: "-", note: "-"))
+        let late = VmuxTeamSeats.ClockReading(at: t0 + 70 * 60, boot: 100, slept: 50)
+        #expect(VmuxTeamSeats.stalled(ledger: ledger, now: late, readings: [base]) == ["u: open 65 min since its start (max=60)"])
+        #expect(VmuxTeamSeats.awake(from: t0, now: late, readings: []) == 70 * 60)
+    }
+
+    // MARK: Idle gate
+
+    @Test("Counter-example: a builder whose unit has no staged or held event is refused idle once, then let go")
+    func idleGateOnce() {
+        var ledger = VmuxLedger.replay(Self.lines, lead: "VMUX-LEAD")
+        let gate = VmuxTeamSeats.idleGate(seat: "A", ledger: ledger, gated: [])
+        #expect(gate?.unit == "u")
+        #expect(gate?.reason.hasPrefix("unit u is still open on you (started)") == true)
+        #expect(VmuxTeamSeats.idleGate(seat: "A", ledger: ledger, gated: ["u"]) == nil)
+        #expect(VmuxTeamSeats.idleGate(seat: "B", ledger: ledger, gated: []) == nil)
+        _ = ledger.apply(VmuxLedgerLine(when: "2026-12-06T12:05:00Z", unit: "u", seat: "A", event: "staged", digest: "abc1234", proof: "-", note: "-"))
+        #expect(VmuxTeamSeats.idleGate(seat: "A", ledger: ledger, gated: []) == nil)
+    }
+
     // MARK: Idle verdict
 
     @Test("Idle verdicts: silent, idle with an owed unit, free, stopped, blocked, working")

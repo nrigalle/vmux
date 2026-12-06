@@ -25,7 +25,8 @@ public enum VmuxTeamLaunch {
         let quote = ClaudeAccountStore.shellQuote
         var text = "cd \(quote(folder)) || exit 1; "
         if let account { text += ClaudeAccountStore.shellSelection(of: account) }
-        text += "export TEAM_SEAT=\(quote(seat)); "
+        // The seat's team folder reaches its hooks (`cmux team idle-gate`) and its own commands.
+        text += "export TEAM_SEAT=\(quote(seat)) VMUX_TEAM_FOLDER=\(quote(folder)); "
         if let teamBin { text += "export PATH=\(quote(teamBin))\":$PATH\"; " }
         text += #"exec "${CMUX_CLAUDE_WRAPPER_SHIM:?no wrapper shim in this pane}" --model "#
         return text + quote(model) + " --dangerously-skip-permissions " + quote(prompt)

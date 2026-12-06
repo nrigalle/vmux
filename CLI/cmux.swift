@@ -9906,7 +9906,9 @@ struct CMUXCLI {
         case "claude-account":
             runClaudeAccountMove(commandArgs: commandArgs, client: client)
         case "team":
-            try runVmuxTeamStart(commandArgs: commandArgs, client: client)
+            if try !runVmuxTeamManagement(commandArgs: commandArgs, client: client, jsonOutput: jsonOutput) {
+                try runVmuxTeamStart(commandArgs: commandArgs, client: client)
+            }
         case "claude-hook":
             cliTelemetry.breadcrumb("claude-hook.dispatch")
             do {
