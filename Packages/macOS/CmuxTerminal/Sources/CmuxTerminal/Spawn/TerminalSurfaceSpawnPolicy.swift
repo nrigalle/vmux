@@ -1,3 +1,5 @@
+import Foundation
+
 /// The settings-derived inputs ``TerminalSurface`` folds into a spawned
 /// process's environment.
 ///
@@ -76,6 +78,21 @@ public struct TerminalSurfaceSpawnPolicy: Sendable {
     /// Whether supported agent sessions may attach the local computer-use MCP server.
     public var computerUseEnabled: Bool
 
+    /// Which agent launches get the Vmux team tools (`CMUX_TEAM_MCP`): `all`, `team` or `off`,
+    /// from the `team.mcp` setting through ``teamMCPMode(_:)``.
+    public var teamMCP: String
+
+    /// The `team.mcp` default: the team tools in a pane that belongs to a team only.
+    public static let defaultTeamMCP = "team"
+
+    /// The exported mode for a `team.mcp` setting value: `all`, `team` or `off` as written
+    /// (case and surrounding spaces ignored); anything else is the default, so a typo never
+    /// attaches the tools everywhere nor silently turns them off.
+    public static func teamMCPMode(_ setting: String) -> String {
+        let mode = setting.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["all", "team", "off"].contains(mode) ? mode : defaultTeamMCP
+    }
+
     /// Creates a spawn policy snapshot.
     public init(
         socketAuthenticationEnvironment: [String: String] = [:],
@@ -93,8 +110,10 @@ public struct TerminalSurfaceSpawnPolicy: Sendable {
         watchGitStatusEnabled: Bool,
         showPullRequestsEnabled: Bool,
         computerUseEnabled: Bool = true,
-        piHooksEnabled: Bool = true
+        piHooksEnabled: Bool = true,
+        teamMCP: String = TerminalSurfaceSpawnPolicy.defaultTeamMCP
     ) {
+        self.teamMCP = Self.teamMCPMode(teamMCP)
         self.socketAuthenticationEnvironment = socketAuthenticationEnvironment
         self.claudeHooksEnabled = claudeHooksEnabled
         self.codexHooksEnabled = codexHooksEnabled

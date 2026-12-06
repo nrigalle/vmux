@@ -623,6 +623,21 @@
         "customBackground": { "type": "string", "pattern": "^[0-9A-Fa-f]{6}$", "default": "060812" }
       }
     },
+    "team": {
+      "x-cmux-scopes": ["global"],
+      "title": "team",
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Vmux team management.",
+      "properties": {
+        "mcp": {
+          "type": "string",
+          "enum": ["all", "team", "off"],
+          "default": "team",
+          "description": "Which Claude and Codex launches in cmux terminals get the team tools (cmux team mcp): team only in a pane that belongs to a team, all in every agent launch, off in none. Applies to the next terminal."
+        }
+      }
+    },
     "workspaceGroups": {
       "type": "object",
       "title": "workspaceGroups",

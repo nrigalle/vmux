@@ -58,6 +58,8 @@ public struct SettingCatalog: SettingCatalogSection {
     public let account = AccountCatalogSection()
     /// Appearance and scene options for Sleepy Mode.
     public let sleepyMode = SleepyModeCatalogSection()
+    /// Vmux team management (the `team.*` keys): which agent launches get the team tools.
+    public let team = TeamCatalogSection()
 
     public init() {}
 }

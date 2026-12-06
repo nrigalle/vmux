@@ -77,6 +77,7 @@ struct TerminalSurfaceViewFactory: TerminalSurfaceViewProviding {
 final class TerminalSurfaceSpawnPolicyBridge: TerminalSurfaceSpawnPolicyProviding {
     private let computerUseConfigStore = JSONConfigStore(fileURL: CmuxConfigLocation().userConfigFile)
     private let computerUseEnabledKey = SettingCatalog().computerUse.enabled
+    private let teamMCPKey = SettingCatalog().team.mcp
 
     func currentSpawnPolicy() -> TerminalSurfaceSpawnPolicy {
         let integrations = AgentIntegrationSettingsStore(defaults: .standard)
@@ -99,7 +100,9 @@ final class TerminalSurfaceSpawnPolicyBridge: TerminalSurfaceSpawnPolicyProvidin
             // spawn, so a new agent launch never receives the tools.
             computerUseEnabled: computerUseConfigStore.snapshotValue(for: computerUseEnabledKey)
                 && !ManagedDevicePolicy().isEnforced(.disableComputerUse),
-            piHooksEnabled: integrations.piHooksEnabled
+            piHooksEnabled: integrations.piHooksEnabled,
+            // Same cmux.json as computerUse.enabled, read at each spawn.
+            teamMCP: computerUseConfigStore.snapshotValue(for: teamMCPKey)
         )
     }
 

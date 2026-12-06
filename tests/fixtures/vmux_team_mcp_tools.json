@@ -1,0 +1,204 @@
+[
+  {
+    "description": "Open a helper seat in a new pane of your team (cmux team open). Your first open makes this pane the lead. Refused under the disk or memory floor, without a brief, or on a name already open.",
+    "inputSchema": {
+      "properties": {
+        "brief": {
+          "description": "Path of the brief file the helper starts from",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "Helper's work folder (default: this one)",
+          "type": "string"
+        },
+        "kind": {
+          "default": "claude",
+          "description": "Agent kind",
+          "enum": [
+            "claude",
+            "codex",
+            "agy"
+          ],
+          "type": "string"
+        },
+        "model": {
+          "description": "Model, e.g. opus or haiku",
+          "type": "string"
+        },
+        "name": {
+          "description": "Seat name: capitals, digits, dashes (HELPER-1)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "brief"
+      ],
+      "type": "object"
+    },
+    "name": "team_open"
+  },
+  {
+    "description": "Send one line to a seat (cmux team send); it reaches the seat by itself, never type into a pane. kind ask asks your parent once (cmux team ask).",
+    "inputSchema": {
+      "properties": {
+        "kind": {
+          "default": "note",
+          "description": "Message kind",
+          "enum": [
+            "note",
+            "order",
+            "ask",
+            "blocked",
+            "stop"
+          ],
+          "type": "string"
+        },
+        "text": {
+          "description": "One line",
+          "type": "string"
+        },
+        "to": {
+          "description": "Seat name, lead or parent",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "text"
+      ],
+      "type": "object"
+    },
+    "name": "team_send"
+  },
+  {
+    "description": "Move a unit in the team ledger (cmux team ledger). add opens it (owner builds, you check); stage needs the exact hash and a proof file; clear or hold judges that hash; a builder never clears its own unit.",
+    "inputSchema": {
+      "properties": {
+        "action": {
+          "description": "What to do",
+          "enum": [
+            "add",
+            "start",
+            "stage",
+            "clear",
+            "hold",
+            "drop"
+          ],
+          "type": "string"
+        },
+        "after": {
+          "description": "Units it waits for, comma-separated (add)",
+          "type": "string"
+        },
+        "hash": {
+          "description": "Exact hash (stage, clear, hold)",
+          "type": "string"
+        },
+        "note": {
+          "description": "Free words",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Seat that builds it (add)",
+          "type": "string"
+        },
+        "proof": {
+          "description": "Proof file path",
+          "type": "string"
+        },
+        "unit": {
+          "description": "Unit name, lower case (build-6)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "unit"
+      ],
+      "type": "object"
+    },
+    "name": "team_task"
+  },
+  {
+    "description": "The team board (cmux team status): seats, states, open units, what needs you. ack answers digest keys so their wakes stop (cmux team ack).",
+    "inputSchema": {
+      "properties": {
+        "ack": {
+          "description": "Digest keys to acknowledge",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "seat": {
+          "description": "Only this seat",
+          "type": "string"
+        },
+        "since": {
+          "description": "Only what changed since this cursor",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "team_status"
+  },
+  {
+    "description": "Block until a child seat has news (cmux team wait): NEWS when one ends its turn, MAIL when a line reaches you, CHECK-IN at the timeout. Use it instead of polling.",
+    "inputSchema": {
+      "properties": {
+        "on": {
+          "description": "any, all, or one seat name (default any)",
+          "type": "string"
+        },
+        "timeout_s": {
+          "description": "At most 600 (default)",
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "team_wait"
+  },
+  {
+    "description": "The team plan (cmux team plan): read it (no argument), replace it (text; lead only; line 1 is the head, steps are '- [ ]' lines) or tick step N.",
+    "inputSchema": {
+      "properties": {
+        "step": {
+          "description": "Step to tick",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "text": {
+          "description": "The new plan",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "team_plan"
+  },
+  {
+    "description": "Close a seat you opened (cmux team close). Refused without its HANDOFF.md, with unread orders or an open unit; force passes those checks, logged.",
+    "inputSchema": {
+      "properties": {
+        "force": {
+          "description": "Close anyway (opener only)",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Seat name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "team_close"
+  }
+]

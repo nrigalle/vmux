@@ -196,6 +196,8 @@ extension TerminalSurface {
             Self.computerUseAppEnabledEnvironmentKey,
             spawnPolicy.computerUseEnabled ? "1" : "0"
         )
+        // Team tools by default (team.mcp): the wrappers attach `cmux team mcp` from this.
+        setManagedEnvironmentValue(Self.teamMCPEnvironmentKey, spawnPolicy.teamMCP)
 
         if let cliBinURL = Bundle.main.resourceURL?.appendingPathComponent("bin") {
             let cliBinPath = cliBinURL.path

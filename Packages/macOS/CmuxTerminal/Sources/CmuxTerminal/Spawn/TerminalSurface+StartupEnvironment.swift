@@ -38,6 +38,10 @@ extension TerminalSurface {
     /// Spawn-time fallback for the app-managed Computer Use setting.
     public static let computerUseAppEnabledEnvironmentKey = "CMUX_COMPUTER_USE_APP_ENABLED"
 
+    /// The `team.mcp` mode the agent wrappers read at launch to attach `cmux team mcp`
+    /// (`all`, `team` or `off`; see ``TerminalSurfaceSpawnPolicy/teamMCP``).
+    public static let teamMCPEnvironmentKey = "CMUX_TEAM_MCP"
+
     /// The live computer-use authority read by every generated agent shim.
     public static func computerUseLiveSettingFileURL(homeDirectory: URL) -> URL {
         homeDirectory
