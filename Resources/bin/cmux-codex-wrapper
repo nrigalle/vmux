@@ -680,6 +680,39 @@ exec_real_codex_passthrough() {
 }
 
 cmux_codex_computer_use_args=()
+# Vmux team tools: whether this launch gets `cmux team mcp` (DESIGN.md §1; the server is
+# unit 6's). Same rule as the Claude wrapper's: CMUX_TEAM_MCP as the app exports its
+# `team.mcp` setting: all | team (a pane of a team: TEAM_SEAT with VMUX_TEAM_FOLDER, or a
+# `by-pane` record); unset, off or anything else attaches nothing. --strict-mcp-config always
+# wins. O(1): one stat.
+cmux_team_mcp_wanted() {
+    local mode="${CMUX_TEAM_MCP:-}" arg stable root upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    [[ "$mode" == all || "$mode" == team ]] || return 1
+    for arg in "$@"; do
+        case "$arg" in
+            --strict-mcp-config|--strict-mcp-config=*) return 1 ;;
+        esac
+    done
+    [[ "$mode" == team ]] || return 0
+    [[ "${TEAM_SEAT:-}" =~ ^[$upper][${upper}0123456789-]*$ && "${VMUX_TEAM_FOLDER:-}" == /* ]] && return 0
+    stable="$(printf '%s' "${CMUX_STABLE_SURFACE_ID:-}" | LC_ALL=C /usr/bin/tr '[:lower:]' '[:upper:]')"
+    [[ "$stable" =~ ^[0123456789ABCDEF-]+$ ]] || return 1
+    root="${VMUX_TEAMS_DIR:-$HOME/.vmux/teams}"
+    [[ -f "${root/#\~/$HOME}/by-pane/$stable" ]]
+}
+
+# Fills cmux_codex_team_mcp_args with the `-c mcp_servers.vmux_team.*` overrides (the pinned
+# bundled CLI, `team mcp`); returns 1 and leaves it empty when this launch gets none.
+cmux_codex_read_team_mcp_args() {
+    cmux_codex_team_mcp_args=()
+    cmux_team_mcp_wanted "$@" || return 1
+    [[ "${CMUX_CODEX_HOOK_CMUX_BIN:-}" == /* && -x "$CMUX_CODEX_HOOK_CMUX_BIN" ]] || return 1
+    cmux_codex_team_mcp_args=(
+        -c "mcp_servers.vmux_team.command=\"$(cmux_computer_use_json_escape "$CMUX_CODEX_HOOK_CMUX_BIN")\""
+        -c 'mcp_servers.vmux_team.args=["team","mcp"]'
+    )
+}
+
 cmux_codex_read_computer_use_args() {
     local arg auth_token
     while IFS= read -r -d '' arg; do
@@ -862,6 +895,7 @@ fi
 # CLI is local and does not need the cmux hook socket, so a failed or empty
 # `hooks codex inject-args` emit must not silently drop computer use.
 cmux_codex_read_computer_use_args "$@" || true
+cmux_codex_read_team_mcp_args "$@" || true
 
 if [[ "${CMUX_CUA_DIAGNOSTICS:-0}" == "1" ]]; then
     if cmux_codex_cua_attachment_present; then
@@ -878,6 +912,7 @@ if cmux_codex_read_inject_args; then
     exec "$REAL_CODEX" \
         "${cmux_codex_native_computer_use_args[@]}" \
         "${cmux_codex_computer_use_args[@]}" \
+        "${cmux_codex_team_mcp_args[@]}" \
         "${cmux_codex_injected_args[@]}" "${cmux_codex_session_args[@]}"
 fi
 
@@ -887,4 +922,4 @@ fi
 # bind this session.
 exec "$REAL_CODEX" \
     "${cmux_codex_native_computer_use_args[@]}" \
-    "${cmux_codex_computer_use_args[@]}" "${cmux_codex_session_args[@]}"
+    "${cmux_codex_computer_use_args[@]}" "${cmux_codex_team_mcp_args[@]}" "${cmux_codex_session_args[@]}"

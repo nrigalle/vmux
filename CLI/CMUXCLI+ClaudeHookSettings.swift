@@ -71,6 +71,23 @@ extension CMUXCLI {
             command: "\(hookCLI) hooks claude inbox-drain 2>/dev/null || echo '{}'",
             timeout: 5
         ))
+        // Team hooks (DESIGN.md §1, unit 4), in every session: a pane in no team answers `{}`
+        // after one failed open (no text at PreCompact). SessionStart gives a helper its
+        // protocol and the lead its plan and board; every lead prompt gets one plan line (lead
+        // amendment A1); PreCompact prints the keep-line Claude adds to the compaction
+        // instructions. Direct and synchronous: their stdout must reach the model.
+        hooks["SessionStart", default: []].append(Self.claudeHookGroup(
+            command: "\(hookCLI) team hook context 2>/dev/null || echo '{}'",
+            timeout: 5
+        ))
+        hooks["UserPromptSubmit", default: []].append(Self.claudeHookGroup(
+            command: "\(hookCLI) team hook prompt 2>/dev/null || echo '{}'",
+            timeout: 5
+        ))
+        hooks["PreCompact"] = [Self.claudeHookGroup(
+            command: "\(hookCLI) team hook keep 2>/dev/null || true",
+            timeout: 5
+        )]
         hooks["SubagentStop"] = [
             Self.claudeQueuedHookGroup(
                 subcommand: "feed"

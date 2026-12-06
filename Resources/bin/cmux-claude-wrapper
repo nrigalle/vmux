@@ -1435,6 +1435,40 @@ cmux_claude_sideload_flags_disabled_uncached() {
     return 1
 }
 
+# Vmux team tools: whether this launch gets `cmux team mcp`. CMUX_TEAM_MCP is the app's
+# `team.mcp` setting as it exports it (DESIGN.md default: all): all every session, so any
+# agent can found a team with team_open; team only a pane of a team (TEAM_SEAT with
+# VMUX_TEAM_FOLDER, or a `by-pane` record of its stable id). Unset, off or anything else:
+# never, so a launch from an app without the setting (and without the server) is unchanged.
+# --strict-mcp-config always wins. O(1): one stat.
+cmux_team_mcp_wanted() {
+    local mode="${CMUX_TEAM_MCP:-}" arg stable root upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    [[ "$mode" == all || "$mode" == team ]] || return 1
+    for arg in "$@"; do
+        case "$arg" in
+            --strict-mcp-config|--strict-mcp-config=*) return 1 ;;
+        esac
+    done
+    [[ "$mode" == team ]] || return 0
+    [[ "${TEAM_SEAT:-}" =~ ^[$upper][${upper}0123456789-]*$ && "${VMUX_TEAM_FOLDER:-}" == /* ]] && return 0
+    stable="$(printf '%s' "${CMUX_STABLE_SURFACE_ID:-}" | LC_ALL=C /usr/bin/tr '[:lower:]' '[:upper:]')"
+    [[ "$stable" =~ ^[0123456789ABCDEF-]+$ ]] || return 1
+    root="${VMUX_TEAMS_DIR:-$HOME/.vmux/teams}"
+    [[ -f "${root/#\~/$HOME}/by-pane/$stable" ]]
+}
+
+# Sets CMUX_TEAM_MCP_CONFIG to the team server's --mcp-config JSON (the pinned bundled CLI,
+# `team mcp`); returns 1 when this launch gets none, also under the managed sideload policy
+# that makes claude refuse a non-SDK --mcp-config.
+cmux_claude_team_mcp_config() {
+    CMUX_TEAM_MCP_CONFIG=""
+    cmux_team_mcp_wanted "$@" || return 1
+    cmux_claude_sideload_flags_disabled && return 1
+    [[ "${CMUX_CLAUDE_HOOK_CMUX_BIN:-}" == /* && -x "$CMUX_CLAUDE_HOOK_CMUX_BIN" ]] || return 1
+    CMUX_TEAM_MCP_CONFIG="$(printf '{"mcpServers":{"vmux_team":{"command":"%s","args":["team","mcp"]}}}' \
+        "$(cmux_computer_use_json_escape "$CMUX_CLAUDE_HOOK_CMUX_BIN")")"
+}
+
 cmux_computer_use_auth_token() {
     local auth_file metadata owner mode token
     auth_file="${CMUX_CUA_AUTH_TOKEN_FILE:-}"
@@ -2196,14 +2230,20 @@ CMUX_CLAUDE_QUEUED_HOOK_COMMAND
     local prompt_submit="${queued//@SUBCOMMAND@/prompt-submit}"
     # Background agent-message wait hook (asyncRewake), on SessionStart and Stop.
     local inbox_wait='{"hooks":[{"async":true,"asyncRewake":true,"command":"'"$direct_cli"' hooks claude inbox-wait","timeout":86400,"type":"command"}],"matcher":""}'
+    # Team hooks (`cmux team hook context|prompt|keep`), in every session: a pane in no
+    # team answers {} (nothing at PreCompact). Same bytes as the CLI's document.
+    local team_context='{"hooks":[{"command":"'"$direct_cli"' team hook context 2>/dev/null || echo '"'"'{}'"'"'","timeout":5,"type":"command"}],"matcher":""}'
+    local team_prompt='{"hooks":[{"command":"'"$direct_cli"' team hook prompt 2>/dev/null || echo '"'"'{}'"'"'","timeout":5,"type":"command"}],"matcher":""}'
+    local team_keep='{"hooks":[{"command":"'"$direct_cli"' team hook keep 2>/dev/null || true","timeout":5,"type":"command"}],"matcher":""}'
 
     cmux_claude_standard_hook_settings_value='{"hooks":{'
     cmux_claude_standard_hook_settings_value+='"Notification":['"$q_prefix$notification$q_suffix"'"}],'
     cmux_claude_standard_hook_settings_value+='"PermissionRequest":[{"hooks":[{"command":"'"$direct_cli"' hooks feed --source claude","timeout":125,"type":"command"}],"matcher":""}],'
     cmux_claude_standard_hook_settings_value+='"PostToolUse":['"$q_prefix$push_notification$q_suffix"'PushNotification"}],'
+    cmux_claude_standard_hook_settings_value+='"PreCompact":['"$team_keep"'],'
     cmux_claude_standard_hook_settings_value+='"PreToolUse":[{"hooks":[{"command":"'"$direct_cli"' hooks claude cron-create-guard","timeout":5,"type":"command"}],"matcher":"CronCreate"},'"$q_prefix$pre_tool_use$q_suffix"'"}],'
     cmux_claude_standard_hook_settings_value+='"SessionEnd":['"$q_prefix$session_end$q_suffix"'"}],'
-    cmux_claude_standard_hook_settings_value+='"SessionStart":['"$q_prefix$session_start$q_suffix"'"},'"$inbox_wait"'],'
+    cmux_claude_standard_hook_settings_value+='"SessionStart":['"$q_prefix$session_start$q_suffix"'"},'"$inbox_wait"','"$team_context"'],'
     # A team seat whose team opted in (`cmux team open` exports
     # CMUX_TEAM_IDLE_GATE=1 for `[watch] idle_gate = true`) gets the idle gate, a
     # synchronous Stop hook that refuses the stop once while its open unit has no
@@ -2214,7 +2254,7 @@ CMUX_CLAUDE_QUEUED_HOOK_COMMAND
     cmux_claude_standard_hook_settings_value+='"Stop":['"$idle_gate$q_prefix$stop$q_suffix"'"},'"$q_prefix$feed$q_suffix"'"},{"hooks":[{"async":true,"command":"'"$direct_cli"' hooks claude auto-name","timeout":120,"type":"command"}],"matcher":""},'"$inbox_wait"'],'
     cmux_claude_standard_hook_settings_value+='"StopFailure":['"$q_prefix$stop$q_suffix"'"},'"$inbox_wait"'],'
     cmux_claude_standard_hook_settings_value+='"SubagentStop":['"$q_prefix$feed$q_suffix"'"}],'
-    cmux_claude_standard_hook_settings_value+='"UserPromptSubmit":['"$q_prefix$prompt_submit$q_suffix"'"},{"hooks":[{"command":"'"$direct_cli"' hooks claude inbox-drain 2>/dev/null || echo '"'"'{}'"'"'","timeout":5,"type":"command"}],"matcher":""}]'
+    cmux_claude_standard_hook_settings_value+='"UserPromptSubmit":['"$q_prefix$prompt_submit$q_suffix"'"},{"hooks":[{"command":"'"$direct_cli"' hooks claude inbox-drain 2>/dev/null || echo '"'"'{}'"'"'","timeout":5,"type":"command"}],"matcher":""},'"$team_prompt"']'
     cmux_claude_standard_hook_settings_value+='},"preferredNotifChannel":"notifications_disabled"}'
 }
 
@@ -2558,6 +2598,13 @@ if ! cmux_computer_use_config "$@"; then
     # carry an inherited or partially-resolved value into Claude when the MCP
     # attachment was rejected or could not be built.
     unset CMUX_CUA_SOCKET_AUTH_TOKEN
+fi
+# Attach the Vmux team tools (`cmux team mcp`, DESIGN.md §1, the server is unit 6's) the same
+# way: single-token --mcp-config, prepended, after launch-argv capture, under the same guard.
+# Before computer use, so its config stays the first one in argv.
+CMUX_TEAM_MCP_CONFIG=""
+if cmux_claude_team_mcp_config "$@"; then
+    set -- "--mcp-config=$CMUX_TEAM_MCP_CONFIG" "$@"
 fi
 if [[ -n "$CMUX_COMPUTER_USE_CONFIG" ]]; then
     set -- "--mcp-config=$CMUX_COMPUTER_USE_CONFIG" "$@"

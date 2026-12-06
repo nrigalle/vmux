@@ -97,13 +97,15 @@ def spool_producer_command(agent: str, subcommand: str, fallback: str) -> str:
     pid_key = "CMUX_" + "".join(character if character.isalnum() else "_" for character in upper) + "_PID"
     spool_key = f"CMUX_{upper}_HOOK_SPOOL_DIR"
     disable_key = f"CMUX_{upper}_HOOKS_DISABLED"
+    # AgentHookDeliveryEnvironment.admissionTimestampKey: when the hook saw the event.
+    stamp_key = "CMUX_AGENT_HOOK_ADMITTED_AT_MS"
     script = "\n".join(
         [
             "LC_ALL=C",
             f"export {pid_key}=${{{pid_key}:-$PPID}}",
             "export CMUX_AGENT_HOOK_INVOKER_PID=$PPID",
             "cmux_fallback() {",
-            "  export CMUX_AGENT_HOOK_ADMITTED_AT_MS=$cmux_capture_ms",
+            f"  export {stamp_key}=$cmux_capture_ms",
             '  { print -rn -- "$cmux_p"; /bin/cat; } | /bin/sh -c "$1" >&3',
             "  exit $?",
             "}",
@@ -117,7 +119,7 @@ def spool_producer_command(agent: str, subcommand: str, fallback: str) -> str:
             '(( cmux_e == 5 )) && [[ -f $cmux_d/keys ]] || cmux_fallback "$1"',
             f"cmux_r=\"cmux-agent-hook-v1\"$'\\n'\"{agent}\"$'\\n'\"$2\"$'\\n'",
             "for cmux_k in ${(f)\"$(<$cmux_d/keys)\"}; do (( ${+parameters[$cmux_k]} )) && cmux_r+=\"$cmux_k=${(P)cmux_k}\"$'\\0'; done",
-            "cmux_r+=\"CMUX_AGENT_HOOK_ADMITTED_AT_MS=$cmux_capture_ms\"$'\\0'",
+            f"cmux_r+=\"{stamp_key}=$cmux_capture_ms\"$'\\0'",
             "cmux_r+=$'\\0'\"$cmux_p\"",
             f'(( ${{#cmux_r}} <= {512 * 1024} )) || cmux_fallback "$1"',
             "umask 077",
@@ -174,8 +176,13 @@ def generated_claude_hook_settings(*, team_seat: bool = False) -> str:
             matcher=matcher,
         )
 
+    # Team hooks (`cmux team hook context|prompt|keep`, unit 4) in every session.
+    team_hook = f"{direct_cli} team hook"
+    team_context = direct(f"{team_hook} context 2>/dev/null || echo '{{}}'", 5)
+    team_prompt = direct(f"{team_hook} prompt 2>/dev/null || echo '{{}}'", 5)
+    team_keep = direct(f"{team_hook} keep 2>/dev/null || true", 5)
     hooks = {
-        "SessionStart": [queued("session-start"), inbox_wait],
+        "SessionStart": [queued("session-start"), inbox_wait, team_context],
         "Stop": [
             queued("stop"),
             queued("feed"),
@@ -189,7 +196,9 @@ def generated_claude_hook_settings(*, team_seat: bool = False) -> str:
         "UserPromptSubmit": [
             queued("prompt-submit"),
             direct(f"{direct_cli} hooks claude inbox-drain 2>/dev/null || echo '{{}}'", 5),
+            team_prompt,
         ],
+        "PreCompact": [team_keep],
         "PreToolUse": [
             direct(f"{direct_cli} hooks claude cron-create-guard", 5, matcher="CronCreate"),
             queued("pre-tool-use"),
@@ -872,7 +881,11 @@ def test_live_socket_injects_supported_hooks_without_unlocking_bypass(failures: 
         failures,
     )
     hooks = settings.get("hooks", {})
-    expected_hooks = {"SessionStart", "Stop", "StopFailure", "SubagentStop", "SessionEnd", "Notification", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest"}
+    expected_hooks = {
+        "SessionStart", "Stop", "StopFailure", "SubagentStop", "SessionEnd",
+        "Notification", "UserPromptSubmit", "PreToolUse", "PostToolUse",
+        "PermissionRequest", "PreCompact",
+    }
     expect(set(hooks.keys()) == expected_hooks, f"unexpected hook keys: {hooks.keys()}, expected {expected_hooks}", failures)
     for hook_name, expected_subcommand in {
         "SessionStart": "session-start",
@@ -1349,6 +1362,7 @@ def test_live_socket_merges_user_settings_into_hooks(failures: list[str]) -> Non
     expected_hooks = {
         "SessionStart", "Stop", "StopFailure", "SubagentStop", "SessionEnd",
         "Notification", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest",
+        "PreCompact",
     }
     expect(
         set(settings.get("hooks", {}).keys()) == expected_hooks,
