@@ -19,9 +19,25 @@ extension CMUXCLI {
     /// A seat whose brief is not confirmed is still recorded (its pane runs an agent), so a
     /// second open is refused instead of starting another (TEAM-REVIEW finding 5). Cost: one
     /// split, one respawn, then a poll of the hook store every 0.5 s until the brief shows.
+    ///
+    /// Team store (unit 1): with no configured lead, the first open from a pane makes that pane
+    /// the team's lead (``VmuxTeamFolder/found(caller:stableSurfaceID:workspaceID:surfaceID:when:kind:)``);
+    /// the seat is recorded with its kind, its parent (the caller, else the lead) and its
+    /// automatic unit (named after it, checked by its parent), in one locked append; its stable
+    /// pane id gets a `by-pane` record. `--kind` takes only `claude` until unit 8; `--cwd` sets
+    /// the seat's working folder (default: the team folder, or for a store team the caller's).
     func runVmuxTeamOpen(words: [String], args: [String], files: VmuxTeamFiles, client: SocketClient) throws {
         let env = ProcessInfo.processInfo.environment
-        guard let seat = words.first, VmuxLedger.isSeatName(seat) else { Self.vmuxTeamRefuse("open: usage cmux team open <SEAT> [--model <m> | --role <role>] [--brief <file>]") }
+        guard let seat = words.first, VmuxLedger.isSeatName(seat) else { Self.vmuxTeamRefuse("open: usage cmux team open <SEAT> [--model <m> | --role <role>] [--brief <file>] [--kind claude] [--cwd <dir>]") }
+        let kind = optionValue(args, name: "--kind") ?? "claude"
+        guard kind == "claude" else { Self.vmuxTeamRefuse("open \(seat): --kind \(kind) is not built yet (unit 8 of the team design); claude seats only") }
+        let cwd = FileManager.default.currentDirectoryPath
+        let workdir = optionValue(args, name: "--cwd").map { (($0 as NSString).expandingTildeInPath as NSString).standardizingPath }.map { $0.hasPrefix("/") ? $0 : cwd + "/" + $0 }
+            ?? (files.store.layout == .store ? cwd : nil)
+        var isDirectory: ObjCBool = false
+        if let workdir, !(FileManager.default.fileExists(atPath: workdir, isDirectory: &isDirectory) && isDirectory.boolValue) {
+            Self.vmuxTeamRefuse("open \(seat): --cwd \(workdir) is not a folder")
+        }
         let role = optionValue(args, name: "--role") ?? VmuxLedger.none
         var chosen = optionValue(args, name: "--model")
         if chosen == nil, role != VmuxLedger.none {
@@ -30,8 +46,11 @@ extension CMUXCLI {
             chosen = roleModel
         }
         let model = chosen ?? files.config.model(role: "default")?.model ?? "opus"
+        // The brief: --brief, else the seat's own BRIEF.md (store layout), else briefs/<SEAT>.md.
+        let ownBrief = files.seatFolder(seat) + "/BRIEF.md"
         let brief = optionValue(args, name: "--brief").map { (($0 as NSString).expandingTildeInPath as NSString).standardizingPath }
-            .map { $0.hasPrefix("/") ? $0 : FileManager.default.currentDirectoryPath + "/" + $0 } ?? files.folder + "/briefs/\(seat).md"
+            .map { $0.hasPrefix("/") ? $0 : cwd + "/" + $0 }
+            ?? (FileManager.default.isReadableFile(atPath: ownBrief) ? ownBrief : files.folder + "/briefs/\(seat).md")
         guard FileManager.default.isReadableFile(atPath: brief) else { Self.vmuxTeamRefuse("open \(seat): write \(brief) first") }
         guard let shim = env["CMUX_CLAUDE_WRAPPER_SHIM"], FileManager.default.isExecutableFile(atPath: shim) else {
             Self.vmuxTeamRefuse("open \(seat): no wrapper shim in this pane (CMUX_CLAUDE_WRAPPER_SHIM): the account rotation would not see the seat; run it from a Vmux pane")
@@ -40,7 +59,15 @@ extension CMUXCLI {
             Self.vmuxTeamRefuse("open \(seat): it already has a pane, \(open.surfaceRef)")
         }
         if let why = Self.vmuxTeamOpenGate(files: files) { Self.vmuxTeamRefuse("open \(seat): \(why)") }
-        let parent = vmuxTeamCaller(seats: Self.vmuxTeamSeats(files), client: client).seat.flatMap { VmuxLedger.isSeatName($0) ? $0 : nil } ?? VmuxLedger.none
+        var parent = vmuxTeamCaller(seats: Self.vmuxTeamSeats(files), client: client, files: files).seat.flatMap { VmuxLedger.isSeatName($0) ? $0 : nil } ?? VmuxLedger.none
+        // Lead = the caller: a team with no configured lead gets the caller's pane as its lead
+        // (a team that has one keeps it); a caller with no seat name reports to that lead.
+        if files.config.lead == nil, let stable = env["CMUX_STABLE_SURFACE_ID"], VmuxTeamFolder.teamID(stableSurfaceID: stable) != nil {
+            let lead = try files.store.found(caller: parent == VmuxLedger.none ? nil : parent, stableSurfaceID: stable, workspaceID: env["CMUX_WORKSPACE_ID"] ?? VmuxLedger.none,
+                                             surfaceID: env["CMUX_SURFACE_ID"] ?? VmuxLedger.none, when: VmuxTeamSeats.stamp(), kind: env["CLAUDECODE"] == "1" ? "claude" : VmuxLedger.none)
+            if parent == VmuxLedger.none { parent = lead }
+        }
+        let task = VmuxTeamFolder.task(fromBrief: (try? String(contentsOfFile: brief, encoding: .utf8)) ?? "")
         let account = try vmuxTeamAccount(seat: seat, model: model, files: files)
         guard let workspace = try vmuxTeamWorkspace(args: args, files: files, client: client) else {
             Self.vmuxTeamRefuse("open \(seat): the team's workspace is not open (name \(files.config.name ?? "unset"))")
@@ -67,7 +94,7 @@ extension CMUXCLI {
         let teamBin = files.folder + "/scripts/team-bin"
         let idleGate = files.config.idleGate || env["CMUX_TEAM_IDLE_GATE"] == "1"
         let command = VmuxTeamLaunch.startCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, account: account,
-                                                  teamBin: FileManager.default.fileExists(atPath: teamBin) ? teamBin : nil, idleGate: idleGate)
+                                                  teamBin: FileManager.default.fileExists(atPath: teamBin) ? teamBin : nil, idleGate: idleGate, workdir: workdir)
         let launchedAt = Date().timeIntervalSince1970
         _ = try client.sendV2(method: "surface.respawn", params: ["workspace_id": workspace, "surface_id": surface, "command": command, "focus": false])
         guard let record = Self.vmuxTeamAwaitBrief(surface: surface, prompt: prompt, since: launchedAt, wait: Double(optionValue(args, name: "--timeout") ?? "") ?? Self.vmuxTeamLaunchWait) else {
@@ -77,8 +104,9 @@ extension CMUXCLI {
             var entry = VmuxTeamSeat(seat: seat, workspaceID: workspace, surfaceID: surface, surfaceRef: ref, stableSurfaceID: live?.stableSurfaceId ?? VmuxLedger.none,
                                      role: role, model: model, account: account?.id ?? VmuxLedger.none, session: live?.sessionId ?? VmuxLedger.none, openedAt: VmuxTeamSeats.stamp())
             entry.parent = parent
-            Self.vmuxTeamAppend(entry.row(event: "open", when: entry.openedAt), to: files.registry)
-            print("NOT CONFIRMED \(seat) on \(ref): its transcript does not hold the brief after the wait; recorded as open (close it with cmux team close \(seat) once looked at)")
+            entry.kind = kind
+            let unit = Self.vmuxTeamRegisterSeat(&entry, task: task, files: files)
+            print("NOT CONFIRMED \(seat) on \(ref): its transcript does not hold the brief after the wait; recorded as open, \(unit) (close it with cmux team close \(seat) once looked at)")
             Darwin.exit(1)
         }
         let process = Self.claudeSessionProcess(record)
@@ -86,11 +114,53 @@ extension CMUXCLI {
         var entry = VmuxTeamSeat(seat: seat, workspaceID: record.workspaceId, surfaceID: record.surfaceId, surfaceRef: ref, stableSurfaceID: record.stableSurfaceId ?? VmuxLedger.none,
                                  role: role, model: model, account: real, session: record.sessionId, openedAt: VmuxTeamSeats.stamp())
         entry.parent = parent
+        entry.kind = kind
         // The mailbox starts delivered: the brief already went in as the first message.
         Self.vmuxTeamMarkAllRead(seat: seat, files: files)
-        Self.vmuxTeamAppend(entry.row(event: "open", when: entry.openedAt), to: files.registry)
+        let unit = Self.vmuxTeamRegisterSeat(&entry, task: task, files: files)
         let repicked = account.map { $0.id != real } == true ? ", the rotation repicked \(account?.id ?? "-") to \(real)" : ""
-        print("OPENED \(seat) on \(ref) (claude \(model), account \(real), session \(record.sessionId)\(repicked))")
+        print("OPENED \(seat) on \(ref) (claude \(model), account \(real), session \(record.sessionId)\(repicked)); parent \(parent), \(unit); team \(files.folder)")
+    }
+
+    /// Records an opened seat in one locked append: its automatic unit when it can have one
+    /// (a parent that is a seat name, no unit of that name yet, the rules accept the spec) and
+    /// its `open` row; then its `by-pane` record when its stable pane id is known. Returns the
+    /// words for the caller: `unit <name>`, or why there is none. The unit's spec tells nobody:
+    /// the brief was the seat's first message.
+    static func vmuxTeamRegisterSeat(_ entry: inout VmuxTeamSeat, task: String, files: VmuxTeamFiles) -> String {
+        var said = "no unit (no parent seat to check it)"
+        var seat = entry
+        do {
+            try files.store.update { snapshot in
+                var rows = VmuxTeamFolder.Rows()
+                if VmuxLedger.isSeatName(seat.parent) {
+                    let ledger = snapshot.ledger()
+                    let made = VmuxTeamFolder.automaticUnit(seat: seat.seat, caller: seat.parent, task: task, when: seat.openedAt, ledger: ledger)
+                    if let line = made.line {
+                        rows.ledger = [line.row]
+                        seat.unit = line.unit
+                        said = "unit \(line.unit)"
+                    } else if let open = ledger.units[seat.seat.lowercased()], open.closed.isEmpty {
+                        seat.unit = open.name
+                        said = "unit \(open.name) (kept: \(made.why ?? "exists"))"
+                    } else {
+                        said = "no unit (\(made.why ?? "refused"))"
+                    }
+                }
+                rows.seats = [seat.row(event: "open", when: seat.openedAt)]
+                return rows
+            }
+        } catch {
+            // The pane runs: keep it listed even if the store refused the unit.
+            seat.unit = VmuxLedger.none
+            vmuxTeamAppend(seat.row(event: "open", when: seat.openedAt), to: files.registry)
+            said = "no unit (\(error))"
+        }
+        entry = seat
+        if entry.stableSurfaceID != VmuxLedger.none {
+            try? files.store.recordPane(stableSurfaceID: entry.stableSurfaceID, seat: entry.seat, parent: entry.parent)
+        }
+        return said
     }
 
     /// Why a new seat may not open now (the owner's disk floor, the team's memory floor), or nil.
@@ -181,7 +251,7 @@ extension CMUXCLI {
         let text = words.dropFirst().joined(separator: " ")
         guard !text.isEmpty, !text.contains("\n") else { Self.vmuxTeamFail(seat, "one non-empty line only") }
         guard FileManager.default.fileExists(atPath: files.seatFolder(seat)) else { Self.vmuxTeamFail(seat, "no seat folder \(files.seatFolder(seat)); nothing written") }
-        let from = ProcessInfo.processInfo.environment["TEAM_SEAT"].flatMap { $0.isEmpty ? nil : $0 } ?? VmuxLedger.none
+        let from = Self.vmuxTeamClaimedSeat(files) ?? VmuxLedger.none
         let stamp = VmuxTeamSeats.stamp()
         guard let number = Self.vmuxTeamAppendLine("\(stamp.dropFirst(11)) from \(from) | \(text)\n", to: files.mailbox(seat)) else { Self.vmuxTeamFail(seat, "cannot write \(files.mailbox(seat))") }
         let entry = Self.vmuxTeamSeats(files)[seat]
@@ -243,7 +313,7 @@ extension CMUXCLI {
     /// `state/wait-seen/<caller>`, so a child that ended between two waits is news at once. The
     /// timeout is a check-in: CHECK-IN with every child's state, exit 3. One app read a second.
     func runVmuxTeamWait(args: [String], files: VmuxTeamFiles, client: SocketClient) throws {
-        let caller = ProcessInfo.processInfo.environment["TEAM_SEAT"].flatMap { $0.isEmpty ? nil : $0 }
+        let caller = Self.vmuxTeamClaimedSeat(files)
         let mode = optionValue(args, name: "--children") ?? "any"
         let seats = Self.vmuxTeamSeats(files)
         var children = seats.values.filter { caller == nil || $0.parent == caller }.map(\.seat).sorted()
@@ -324,8 +394,8 @@ extension CMUXCLI {
             }
             return
         }
-        guard let seat = ProcessInfo.processInfo.environment["TEAM_SEAT"], !seat.isEmpty else {
-            Self.vmuxTeamRefuse("ledger: TEAM_SEAT is unset; run it from a seat's pane")
+        guard let seat = Self.vmuxTeamClaimedSeat(files) else {
+            Self.vmuxTeamRefuse("ledger: TEAM_SEAT is unset and this pane is no seat of the team; run it from a seat's pane")
         }
         guard words.count >= 2 else { Self.vmuxTeamRefuse("ledger: usage cmux team ledger <unit> <event> [hash] [proof] [note]") }
         let field: (Int) -> String = { index in
@@ -363,23 +433,27 @@ extension CMUXCLI {
         }
     }
 
-    /// Judges and appends one line under `state/ledger.lock`; the orders it hands out. Exits 2
-    /// with the rule's words when refused (nothing written).
+    /// Judges and appends one line under the team lock (`team.lock`, or a named folder's
+    /// `state/ledger.lock`, the scripts' own) on the snapshot caught up with the log, then
+    /// rewrites the snapshot: O(new bytes + snapshot), no replay. The orders it hands out. Exits
+    /// 2 with the rule's words when refused (nothing written).
     static func vmuxTeamRecord(_ line: VmuxLedgerLine, files: VmuxTeamFiles) throws -> [(seat: String, text: String)] {
-        try? FileManager.default.createDirectory(atPath: files.state, withIntermediateDirectories: true)
-        let lock = open(files.state + "/ledger.lock", O_CREAT | O_RDWR, 0o644)
-        guard lock >= 0 else { throw CLIError(message: "cmux team ledger: cannot open the ledger lock in \(files.state)") }
-        defer { close(lock) }
-        flock(lock, LOCK_EX)
-        defer { flock(lock, LOCK_UN) }
-        var (_, ledger) = try vmuxTeamLedger(files)
-        if let flaw = ledger.refusal(line) ?? vmuxTeamProofFlaw(line.proof, files: files) {
-            vmuxTeamRefuse("\(line.unit) \(line.event): \(flaw)")
+        var orders: [(seat: String, text: String)] = []
+        do {
+            try files.store.update { snapshot in
+                var ledger = snapshot.ledger()
+                if let flaw = ledger.refusal(line) ?? vmuxTeamProofFlaw(line.proof, files: files) {
+                    vmuxTeamRefuse("\(line.unit) \(line.event): \(flaw)")
+                }
+                orders = ledger.apply(line)
+                return VmuxTeamFolder.Rows(ledger: [line.row])
+            }
+        } catch {
+            throw CLIError(message: "cmux team ledger: \(error)")
         }
-        guard vmuxTeamAppend(line.row, to: files.ledger) else { throw CLIError(message: "cmux team ledger: cannot write \(files.ledger)") }
         let clock = vmuxTeamClock()
         vmuxTeamAppend("\(clock.at)\t\(clock.boot)\t\(clock.slept)\n", to: files.state + "/clock.tsv")
-        return ledger.apply(line)
+        return orders
     }
 
     /// A proof path that names nothing on this disk (from the team folder, or absolute; a
@@ -490,14 +564,14 @@ extension CMUXCLI {
     /// `cmux team close <SEAT>`: closes the seat's pane once its HANDOVER.md is newer than its
     /// last ledger event, no open unit is built by it or waits on it, and no mailbox line waits
     /// undelivered; else refused, exit 2. A seat opened by another seat is closed only from that
-    /// seat's lineage, the caller proven by its pane (``vmuxTeamCaller(seats:client:)``). A pane
+    /// seat's lineage, the caller proven by its pane (``vmuxTeamCaller(seats:client:files:)``). A pane
     /// already gone still closes the seat in the registry (TEAM-REVIEW finding 4).
     func runVmuxTeamClose(words: [String], files: VmuxTeamFiles, client: SocketClient) throws {
         guard let seat = words.first else { Self.vmuxTeamRefuse("close: usage cmux team close <SEAT>") }
         let seats = Self.vmuxTeamSeats(files)
         guard let entry = seats[seat] else { Self.vmuxTeamRefuse("close \(seat): not an open seat of this team") }
         if entry.parent != VmuxLedger.none {
-            let caller = vmuxTeamCaller(seats: seats, client: client)
+            let caller = vmuxTeamCaller(seats: seats, client: client, files: files)
             let flaw = caller.seat.flatMap { name in caller.proven ? nil : "TEAM_SEAT=\(name) is not proven: this command does not run in a pane registered to \(name) or titled \(name)" }
                 ?? VmuxTeamSeats.controlRefusal(caller: caller.seat, seat: seat, seats: seats)
             if let flaw {
@@ -519,7 +593,9 @@ extension CMUXCLI {
         } catch where "\(error)".contains("not_found") {
             gone = "; its pane was already gone"
         }
-        Self.vmuxTeamAppend(entry.row(event: "close", when: VmuxTeamSeats.stamp()), to: files.registry)
+        if !Self.vmuxTeamRegister([entry.row(event: "close", when: VmuxTeamSeats.stamp())], files: files) {
+            Self.vmuxTeamAppend(entry.row(event: "close", when: VmuxTeamSeats.stamp()), to: files.registry)
+        }
         print("CLOSED \(seat) (\(entry.surfaceRef)\(gone))")
     }
 }

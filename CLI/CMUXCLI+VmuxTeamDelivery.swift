@@ -300,11 +300,14 @@ extension CMUXCLI {
     /// opened). Otherwise the `TEAM_SEAT` claim, unproven, or nobody (the person). A claim the
     /// pane contradicts is refused (exit 2): TEAM-REVIEW finding 8, a stranger naming the
     /// parent closed the child. Costs one `system.tree` read.
-    func vmuxTeamCaller(seats: [String: VmuxTeamSeat], client: SocketClient) -> VmuxTeamCaller {
-        let claim = ProcessInfo.processInfo.environment["TEAM_SEAT"].flatMap { $0.isEmpty ? nil : $0 }
+    /// Team store (unit 1): the claim may also come from the pane's `by-pane` record, and the
+    /// team's lead pane (its `lead` row, found again by stable pane id) proves the lead.
+    func vmuxTeamCaller(seats: [String: VmuxTeamSeat], client: SocketClient, files: VmuxTeamFiles) -> VmuxTeamCaller {
+        let claim = Self.vmuxTeamClaimedSeat(files)
         var proven: String?
         if let tty = Self.vmuxTeamControllingTTY(), let pane = Self.vmuxTeamPanes(client: client).first(where: { $0.tty == tty }) {
-            let registered = seats.values.first { Self.vmuxTeamTarget($0).surface.caseInsensitiveCompare(pane.surface) == .orderedSame }
+            let lead = files.store.readSnapshot()?.lead.flatMap { $0.stableSurfaceID == VmuxLedger.none ? nil : $0 }
+            let registered = (Array(seats.values) + (lead.map { [$0] } ?? [])).first { Self.vmuxTeamTarget($0).surface.caseInsensitiveCompare(pane.surface) == .orderedSame }
             proven = registered?.seat ?? (VmuxLedger.isSeatName(pane.title) ? pane.title : nil)
         }
         guard let proven else { return VmuxTeamCaller(seat: claim, proven: false) }

@@ -18,14 +18,16 @@ public enum VmuxTeamLaunch {
         return "You are the seat \(seat) of the team. Read \(read), then follow the brief. Orders and questions for your seat are in \(mailbox)."
     }
 
-    /// The POSIX text run in the new pane's login shell: go to the team folder, select the
-    /// account, name the seat, put the team's `scripts/team-bin` first on PATH when it exists,
-    /// then replace the shell with the wrapper shim. A pane without the shim fails at once.
-    /// `idleGate` exports `CMUX_TEAM_IDLE_GATE=1` (the team opted in): only then do the
-    /// wrapper and `inject-settings` add the idle gate's Stop hook to the seat.
-    public static func innerCommand(folder: String, seat: String, model: String, prompt: String, account: ClaudeAccount?, teamBin: String?, idleGate: Bool = false) -> String {
+    /// The POSIX text run in the new pane's login shell: go to the seat's working folder
+    /// (`workdir`, else the team folder), select the account, name the seat, put the team's
+    /// `scripts/team-bin` first on PATH when it exists, then replace the shell with the wrapper
+    /// shim. A pane without the shim fails at once. `idleGate` exports `CMUX_TEAM_IDLE_GATE=1`
+    /// (the team opted in): only then do the wrapper and `inject-settings` add the idle gate's
+    /// Stop hook to the seat. A store team's folder holds only team files, so its seats work in
+    /// the opener's folder instead.
+    public static func innerCommand(folder: String, seat: String, model: String, prompt: String, account: ClaudeAccount?, teamBin: String?, idleGate: Bool = false, workdir: String? = nil) -> String {
         let quote = ClaudeAccountStore.shellQuote
-        var text = "cd \(quote(folder)) || exit 1; "
+        var text = "cd \(quote(workdir ?? folder)) || exit 1; "
         if let account { text += ClaudeAccountStore.shellSelection(of: account) }
         // The seat's team folder reaches its hooks (`cmux team idle-gate`) and its own commands.
         text += "export TEAM_SEAT=\(quote(seat)) VMUX_TEAM_FOLDER=\(quote(folder)); "
@@ -37,9 +39,9 @@ public enum VmuxTeamLaunch {
 
     /// The full `surface.respawn` command: the login shell (`$SHELL -l -i -c`) running
     /// ``innerCommand(folder:seat:model:prompt:account:teamBin:)`` under `/bin/sh -c`.
-    public static func startCommand(folder: String, seat: String, model: String, prompt: String, account: ClaudeAccount?, teamBin: String?, idleGate: Bool = false) -> String {
+    public static func startCommand(folder: String, seat: String, model: String, prompt: String, account: ClaudeAccount?, teamBin: String?, idleGate: Bool = false, workdir: String? = nil) -> String {
         let quote = ClaudeAccountStore.shellQuote
-        let inner = "/bin/sh -c " + quote(innerCommand(folder: folder, seat: seat, model: model, prompt: prompt, account: account, teamBin: teamBin, idleGate: idleGate))
+        let inner = "/bin/sh -c " + quote(innerCommand(folder: folder, seat: seat, model: model, prompt: prompt, account: account, teamBin: teamBin, idleGate: idleGate, workdir: workdir))
         let launcher = #"exec "${SHELL:-/bin/zsh}" -l -i -c "$1""#
         return "/bin/sh -c " + quote(launcher) + " vmux-team-open " + quote(inner)
     }

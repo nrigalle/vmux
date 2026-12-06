@@ -369,9 +369,9 @@ public struct VmuxTeamFolder: Equatable, Sendable {
             return Rows(seats: [lead.row(event: "lead", when: when)])
         }
         try FileManager.default.createDirectory(atPath: seatFolder(name), withIntermediateDirectories: true)
-        if created || Self.paneRecord(root: root, stableSurfaceID: stableSurfaceID) == nil {
-            try recordPane(stableSurfaceID: stableSurfaceID, seat: name, parent: VmuxLedger.none)
-        }
+        // Only the pane that founded the team is recorded as its lead: a helper calling this on
+        // a team that has one must never be recorded under the lead's name.
+        if created { try recordPane(stableSurfaceID: stableSurfaceID, seat: name, parent: VmuxLedger.none) }
         return name
     }
 

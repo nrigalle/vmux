@@ -8,10 +8,17 @@ import Foundation
 // imposed: whoever runs them leads; a `team.toml` is optional (defaults below). The pure
 // decisions live in CMUXAgentLaunch (`VmuxLedger`, `VmuxTeamSeats`, `VmuxTeamLaunch`, the team
 // account rule); this file gathers the facts (files, hook store, app socket) and acts.
-// - State lives in the team folder (`--folder`, else `[team] folder` of the team file, else the
-//   team file's folder, else the current folder): `state/seats.tsv` (seat
-//   registry), `state/ledger.tsv` (+ `ledger.lock`), `state/team-wakes.log`, and the
-//   `seats/<SEAT>/` and `briefs/<SEAT>.md` files the team already keeps.
+// - State lives in the team folder (VmuxTeamFolder): a team file's folder keeps round 2's
+//   layout (`state/seats.tsv`, `state/ledger.tsv` + `ledger.lock`, `state/team-wakes.log`,
+//   `seats/<SEAT>/`, `briefs/<SEAT>.md`); a team with no team file lives in the store,
+//   `~/.vmux/teams/<lead's stable pane id>/`, found from any of its panes by stable pane id
+//   (`by-pane/`), so a Vmux restart that re-mints runtime ids loses nothing. Every append to the
+//   ledger or the registry goes through `VmuxTeamFolder.update`: one lock, then the snapshot.
+// - Verbs of later units (DESIGN.md §4) are dispatched here to their own files, so no two units
+//   edit one file: ask (unit 2, +VmuxTeamOrders), report and floors (unit 3, +VmuxTeamGates),
+//   hook (unit 4, +VmuxTeamHooks), ack, adopt and revive (unit 5, +VmuxTeamLifecycle), mcp
+//   (unit 6, +VmuxTeamMCP), status (unit 7, +VmuxTeamStatus); plan and fsck are the store's
+//   (+VmuxTeamStore).
 // - One delivery path: every message is a mailbox line; `deliver` types one line pointing at
 //   the lines not delivered yet and moves the seat's read mark only when the agent's own submit
 //   event (or its transcript when the event stream is refused) proves it: the guaranteed paste
@@ -20,20 +27,23 @@ import Foundation
 //   the commands never type a line twice.
 // - Every refusal is named and leaves nothing written. Exit 0 done, 1 not done, 2 refused.
 
-/// A team's files, from its `team.toml`.
+/// A team's files, from its `team.toml` or its store folder.
 struct VmuxTeamFiles {
     let config: VmuxTeamConfig
     /// The config file, absolute; empty when the team runs on defaults.
     let configPath: String
+    /// The team folder and its layout (store or named), with the ledger's configured lead.
+    let store: VmuxTeamFolder
+
     /// The team folder, absolute.
-    let folder: String
+    var folder: String { store.folder }
 
     /// The options that make a detached `cmux team` reach this same team.
     var options: [String] { configPath.isEmpty ? ["--folder", folder] : ["--config", configPath, "--folder", folder] }
 
-    var state: String { folder + "/state" }
-    var registry: String { state + "/seats.tsv" }
-    var ledger: String { state + "/ledger.tsv" }
+    var state: String { store.state }
+    var registry: String { store.seats }
+    var ledger: String { store.ledger }
     var wakeLog: String { state + "/team-wakes.log" }
 
     /// A seat's own folder (`seats/<SEAT>`).
@@ -49,13 +59,15 @@ struct VmuxTeamFiles {
 
 extension CMUXCLI {
     /// Options of the team commands that take a value.
-    static let vmuxTeamValueOptions: Set<String> = ["--config", "--folder", "--role", "--model", "--brief", "--workspace", "--minutes", "--timeout", "--children", "--every"]
+    static let vmuxTeamValueOptions: Set<String> = ["--config", "--folder", "--role", "--model", "--brief", "--workspace", "--minutes", "--timeout", "--children", "--every", "--kind", "--cwd", "--since"]
     /// Options of the team commands that take no value.
-    static let vmuxTeamFlags: Set<String> = ["--if-idle", "--wait", "--json"]
-    /// The verbs `runVmuxTeamManagement` handles.
-    static let vmuxTeamVerbs: Set<String> = ["open", "send", "deliver", "ledger", "idle", "ls", "wait", "close", "watch"]
+    static let vmuxTeamFlags: Set<String> = ["--if-idle", "--wait", "--json", "--md", "--force"]
+    /// The verbs `runVmuxTeamManagement` handles (they need the app socket).
+    static let vmuxTeamVerbs: Set<String> = ["open", "send", "deliver", "ledger", "idle", "ls", "wait", "close", "watch", "ask", "report", "ack", "adopt", "revive", "mcp"]
+    /// The verbs `runVmuxTeamWithoutApp` handles: files only, no app socket (a hook must stay fast).
+    static let vmuxTeamFileVerbs: Set<String> = ["plan", "fsck", "floors", "hook", "status"]
 
-    /// Handles `cmux team open|send|deliver|ledger|idle|ls|wait|close|watch`; false for any other verb.
+    /// Handles the team verbs that need the app; false for any other verb.
     func runVmuxTeamManagement(commandArgs: [String], client: SocketClient, jsonOutput: Bool = false) throws -> Bool {
         guard let verb = commandArgs.first, Self.vmuxTeamVerbs.contains(verb) else { return false }
         let args = Array(commandArgs.dropFirst())
@@ -70,7 +82,41 @@ extension CMUXCLI {
         case "idle": try runVmuxTeamIdle(args: args, files: files, client: client)
         case "ls": try runVmuxTeamIdle(args: args, files: files, client: client, json: jsonOutput || args.contains("--json"))
         case "watch": try runVmuxTeamWatch(args: args, files: files, client: client)
+        case "ask": try runVmuxTeamAsk(words: words, args: args, files: files, client: client)
+        case "report": try runVmuxTeamReport(words: words, args: args, files: files, client: client)
+        case "ack": try runVmuxTeamAck(words: words, args: args, files: files, client: client)
+        case "adopt": try runVmuxTeamAdopt(words: words, args: args, files: files, client: client)
+        case "revive": try runVmuxTeamRevive(words: words, args: args, files: files, client: client)
+        case "mcp": try runVmuxTeamMCP(args: args, files: files, client: client)
         default: try runVmuxTeamClose(words: words, files: files, client: client)
+        }
+        return true
+    }
+
+    /// Handles the team verbs that read and write files only; false for any other verb. A
+    /// `hook` never fails its caller: the unit's entry prints `{}` on any fault.
+    func runVmuxTeamWithoutApp(commandArgs: [String]) -> Bool {
+        guard let verb = commandArgs.first, Self.vmuxTeamFileVerbs.contains(verb) else { return false }
+        let args = Array(commandArgs.dropFirst())
+        let words = Self.vmuxTeamPositional(args)
+        if verb == "hook" {
+            runVmuxTeamHook(words: words, args: args)
+            return true
+        }
+        if verb == "status" {
+            runVmuxTeamStatus(words: words, args: args)
+            return true
+        }
+        do {
+            let files = try vmuxTeamFiles(args)
+            switch verb {
+            case "plan": try runVmuxTeamPlan(words: words, files: files)
+            case "fsck": try runVmuxTeamFsck(files: files)
+            default: try runVmuxTeamFloors(args: args, files: files)
+            }
+        } catch {
+            FileHandle.standardError.write(Data("cmux team \(verb): \(error)\n".utf8))
+            Darwin.exit(1)
         }
         return true
     }
@@ -89,8 +135,12 @@ extension CMUXCLI {
     }
 
     /// Finds the team file: `--config`, `$VMUX_TEAM_CONFIG`, the started team of this workspace,
-    /// then `team.toml` in `--folder` (else in the current folder); with none, the team runs on defaults in `--folder` or the current
-    /// folder (no lead, models from `--model`). Throws when a named file cannot be read.
+    /// then `team.toml` in `--folder` (else in the current folder). With none, the team runs on
+    /// defaults (no configured lead, models from `--model`) in its store folder
+    /// (``VmuxTeamFolder/locate(folderOption:stableSurfaceID:seatFolder:root:)``: `--folder`, the
+    /// caller pane's team by stable pane id, `VMUX_TEAM_FOLDER`, else a new team of the caller's
+    /// own pane), and outside a Vmux pane in the current folder as before. Throws when a named
+    /// file cannot be read.
     func vmuxTeamFiles(_ args: [String]) throws -> VmuxTeamFiles {
         let cwd = FileManager.default.currentDirectoryPath
         let absolute: (String) -> String = { raw in
@@ -107,15 +157,39 @@ extension CMUXCLI {
         let local = (folderOption ?? cwd) + "/team.toml"
         if path == nil, FileManager.default.isReadableFile(atPath: local) { path = local }
         let seatFolder = env["VMUX_TEAM_FOLDER"].flatMap { $0.isEmpty ? nil : absolute($0) }
+        let root = VmuxTeamFolder.standardRoot(environment: env)
         guard let given = path else {
-            return VmuxTeamFiles(config: VmuxTeamConfig(values: [:]), configPath: "", folder: folderOption ?? seatFolder ?? cwd)
+            let stable = env["CMUX_STABLE_SURFACE_ID"].flatMap { $0.isEmpty ? nil : $0 }
+            let store = VmuxTeamFolder.locate(folderOption: folderOption, stableSurfaceID: stable, seatFolder: seatFolder, root: root) ?? VmuxTeamFolder.at(cwd, root: root)
+            return VmuxTeamFiles(config: VmuxTeamConfig(values: [:]), configPath: "", store: store)
         }
         let file = absolute(given)
         let config: VmuxTeamConfig
         do { config = try VmuxTeamConfig(contentsOf: file) } catch {
             throw CLIError(message: "cmux team: cannot read the team file \(file)")
         }
-        return VmuxTeamFiles(config: config, configPath: file, folder: folderOption ?? config.folder ?? (file as NSString).deletingLastPathComponent)
+        var store = VmuxTeamFolder.at(folderOption ?? config.folder ?? (file as NSString).deletingLastPathComponent, root: root)
+        store.ledgerLead = config.lead
+        return VmuxTeamFiles(config: config, configPath: file, store: store)
+    }
+
+    /// The caller's seat name as it claims it: `TEAM_SEAT`, else the seat its pane was recorded
+    /// as (by stable pane id), else nil (the person's own terminal). A claim only: commands
+    /// that act on another seat prove it with ``vmuxTeamCaller(seats:client:files:)``.
+    static func vmuxTeamClaimedSeat(_ files: VmuxTeamFiles) -> String? {
+        let env = ProcessInfo.processInfo.environment
+        if let seat = env["TEAM_SEAT"], !seat.isEmpty { return seat }
+        guard let stable = env["CMUX_STABLE_SURFACE_ID"], !stable.isEmpty,
+              let record = VmuxTeamFolder.paneRecord(root: files.store.root, stableSurfaceID: stable),
+              (record.folder as NSString).standardizingPath == files.folder else { return nil }
+        return record.seat
+    }
+
+    /// Appends registry rows under the team lock and refreshes the snapshot; false when it
+    /// could not be written.
+    @discardableResult
+    static func vmuxTeamRegister(_ rows: [String], files: VmuxTeamFiles) -> Bool {
+        (try? files.store.update { _ in VmuxTeamFolder.Rows(seats: rows) }) != nil
     }
 
     // MARK: Shared facts
@@ -169,6 +243,11 @@ extension CMUXCLI {
             return
         }
         print(String(decoding: data, as: UTF8.self))
+    }
+
+    /// Refuses a verb whose unit is not built yet (exit 2, nothing written).
+    static func vmuxTeamNotBuilt(_ verb: String, unit: Int) -> Never {
+        vmuxTeamRefuse("\(verb): not built yet (unit \(unit) of the team design)")
     }
 
     /// Prints a refusal on stderr and exits 2: nothing was written.

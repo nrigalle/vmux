@@ -1443,12 +1443,12 @@ extension CMUXCLI {
     func runVmuxTeamCommandWithoutSocket(commandArgs: [String]) -> Bool {
         let env = ProcessInfo.processInfo.environment
         let teams = VmuxTeamStore.standard()
+        // The team store's file verbs (plan, fsck, floors, hook, status): no app needed.
+        if runVmuxTeamWithoutApp(commandArgs: commandArgs) { return true }
         switch commandArgs.first {
         case "label":
             // For the wrapper at each launch: the merged BRAIN_SESSION_LABELS, or nothing.
             if let label = Self.vmuxTeamLabel(environment: env, teams: teams) { print(label) }
-        case "status":
-            print(vmuxTeamStatusText(environment: env, teams: teams))
         case "stop":
             guard let workspace = env["CMUX_WORKSPACE_ID"], !workspace.isEmpty else {
                 print("cmux team stop: run it inside a Vmux pane")
@@ -1458,7 +1458,7 @@ extension CMUXCLI {
             print(stopped.flatMap { $0 }.map { "team \"\($0.name)\" stopped" } ?? "no team is started in this workspace")
         case "idle-gate":
             runVmuxTeamIdleGate(args: Array(commandArgs.dropFirst()))
-        case "start", "open", "send", "deliver", "ledger", "idle", "ls", "wait", "close", "watch":
+        case "start", "open", "send", "deliver", "ledger", "idle", "ls", "wait", "close", "watch", "ask", "report", "ack", "adopt", "revive", "mcp":
             // These need the app socket (`runVmuxTeamManagement`, `runVmuxTeamStart`).
             return false
         default:
@@ -1470,7 +1470,8 @@ extension CMUXCLI {
     /// Every `cmux team` verb, one line each.
     static let vmuxTeamUsage = """
     usage: cmux team start --plan <file> [--config <team.toml>] [--no-opus-on-fable-limit] | stop | status | label
-           cmux team open <SEAT> [--model <m> | --role <role>] [--brief <file>] [--workspace <id>] [--timeout <s>]
+           cmux team open <SEAT> [--model <m> | --role <role>] [--brief <file>] [--kind claude] [--cwd <dir>] [--workspace <id>] [--timeout <s>]
+                (the first open from a pane makes it the team's lead; the seat gets a unit named after it)
            cmux team send <SEAT> <text> [--if-idle] [--wait [--timeout <s>]]   (a mailbox line, then deliver)
            cmux team wait [--children any|all|<SEAT>] [--timeout <s>]          (returns on a child's news)
            cmux team deliver <SEAT>          (types the undelivered mailbox lines once, proven)
@@ -1478,7 +1479,9 @@ extension CMUXCLI {
            cmux team idle [--minutes <n>]    | ls [--json]   (one status record per seat)
            cmux team close <SEAT>
            cmux team watch [--every <s>]     (tells a stalled unit's builder and lead, once per limit)
-           (all read --config, else $VMUX_TEAM_CONFIG, else the started team's file, else run on defaults in --folder or here)
+           cmux team plan [set <file> | step <n>]   | fsck   (the lead's plan; rebuild the snapshot from the logs)
+           (all read --config, else $VMUX_TEAM_CONFIG, else the started team's file, else run on defaults in --folder,
+            else in this pane's team in ~/.vmux/teams (by stable pane id), else in a new team this pane leads)
     """
 
     /// `cmux team start --plan <file> [--config <team.toml>] [--name <name>] [--no-opus-on-fable-limit]`:
