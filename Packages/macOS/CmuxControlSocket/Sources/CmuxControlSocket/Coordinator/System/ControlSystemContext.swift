@@ -21,6 +21,11 @@ public protocol ControlSystemContext: AnyObject {
     /// - Returns: The identify payload object.
     func controlSystemIdentify(params: [String: JSONValue]) -> JSONValue
 
+    /// Snapshots structured agent states for the local terminal surfaces.
+    ///
+    /// - Returns: The JSON rows exposed to local control socket clients.
+    func controlAgentStatusRows() -> [JSONValue]
+
     /// Walks the main windows for `system.tree`, mirroring the legacy
     /// default-window / all-windows / workspace-filter selection.
     ///

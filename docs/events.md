@@ -356,7 +356,7 @@ Each chunk is a separate event. If the stream reports `slow_consumer` or
 `ack.resume.gap` indicates that events are missing, discard every chunk for the
 affected `snapshot_id` and do not apply a partial snapshot. Reconnect with the
 last successfully processed sequence and wait for the next complete snapshot;
-cmux does not currently provide a dedicated program-status snapshot query.
+use `cmux status --json` for the current agent state of each local terminal surface.
 `transient_drop` is emitted when shell prompt-idle or child-exit cleanup removes
 working/blocked records; `dismissed` is emitted when focusing a pane removes
 done/error records. `removed` is emitted with empty `records` when a terminal

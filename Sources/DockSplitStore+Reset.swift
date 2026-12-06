@@ -20,6 +20,7 @@ extension DockSplitStore {
         }
         removeAllDetachedSurfaceTransfers()
         agentRuntimeByPanelId.removeAll()
+        programStatusStoresByPanelId.removeAll()
         agentNeedsInputAttention.replace(with: [])
         restoredTerminalScrollbackByPanelId.removeAll()
         terminalStartupRestoreCoordinator.removeAllRestores()

@@ -9,6 +9,7 @@ import Foundation
 
 extension ControlSystemContext {
     func controlSystemIdentify(params: [String: JSONValue]) -> JSONValue { .object([:]) }
+    func controlAgentStatusRows() -> [JSONValue] { [] }
     func controlSystemTreeWindows(
         requestedWindowID: UUID?,
         includeAllWindows: Bool,

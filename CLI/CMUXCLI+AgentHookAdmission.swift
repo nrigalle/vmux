@@ -19,6 +19,9 @@ import CMUXAgentLaunch
 final class AgentHookEnqueueWallClock: @unchecked Sendable {
     static let shared = AgentHookEnqueueWallClock()
 
+    // Created when the CLI arms the deadline, before it connects to the app.
+    let startedAtMs = Int64(Date().timeIntervalSince1970 * 1_000)
+
     /// Test harnesses may lower the budget, never raise it.
     static let budgetOverrideEnvironmentKey = "CMUX_AGENT_HOOK_ENQUEUE_BUDGET_SEC"
 
@@ -352,7 +355,13 @@ extension CMUXCLI {
             ))
         }
 
-        let processEnvironment = ProcessInfo.processInfo.environment
+        var processEnvironment = ProcessInfo.processInfo.environment
+        let timestampKey = AgentHookDeliveryEnvironment.admissionTimestampKey
+        let startedAtMs = AgentHookEnqueueWallClock.shared.startedAtMs
+        // A producer may capture before falling back to the CLI. Keep the
+        // earlier local time across stdin, route resolution and admission.
+        let producerTime = processEnvironment[timestampKey].flatMap(Int64.init) ?? startedAtMs
+        processEnvironment[timestampKey] = String(min(producerTime, startedAtMs))
         if agent == "kiro", !client.isRelayBacked,
            processEnvironment["CMUX_KIRO_GLOBAL_HOOK"] == "1", kiroHookIsHeadlessOrNested() {
             return
@@ -875,6 +884,7 @@ extension CMUXCLI {
             "PWD",
             "CMUX_AGENT_HOOK_STATE_DIR", "CMUX_AGENT_HOOK_SUPPRESS_VISIBLE_MUTATIONS",
             AgentHookDeliveryEnvironment.deadLetterPathKey,
+            AgentHookDeliveryEnvironment.admissionTimestampKey,
             "CMUX_AGENT_LAUNCH_ARGV_B64", "CMUX_AGENT_LAUNCH_CWD",
             "CMUX_AGENT_LAUNCH_EXECUTABLE", "CMUX_AGENT_LAUNCH_KIND",
             "CMUX_AGENT_MANAGED_SUBAGENT", "CMUX_SUPPRESS_SUBAGENT_NOTIFICATIONS",

@@ -62,8 +62,14 @@ public struct AgentHookSpoolProducer: Sendable {
         LC_ALL=C
         export \#(pidKey)=${\#(pidKey):-$PPID}
         export \#(AgentHookDeliveryPolicy.invokerPIDEnvironmentKey)=$PPID
-        cmux_fallback() { { print -rn -- "$cmux_p"; /bin/cat; } | /bin/sh -c "$1" >&3; exit $?; }
+        cmux_fallback() {
+          export \#(AgentHookDeliveryEnvironment.admissionTimestampKey)=$cmux_capture_ms
+          { print -rn -- "$cmux_p"; /bin/cat; } | /bin/sh -c "$1" >&3
+          exit $?
+        }
         zmodload zsh/system zsh/datetime zsh/files 2>/dev/null || exec /bin/sh -c "$1" >&3
+        cmux_clock=($epochtime)
+        cmux_capture_ms=$((cmux_clock[1]*1000+cmux_clock[2]/1000000))
         cmux_p= cmux_c= cmux_e=0
         while (( ${#cmux_p} < \#(Self.maximumPayloadBytes) )); do sysread -i 0 -s 65536 cmux_c || { cmux_e=$?; break; }; cmux_p+=$cmux_c; done
         [[ -n ${CMUX_SURFACE_ID:-} && ${\#(disableEnvironmentKey):-} != 1 ]] || { (( cmux_e == 5 )) || /bin/cat >/dev/null; print -r -- '{}' >&3; exit 0; }
@@ -71,10 +77,12 @@ public struct AgentHookSpoolProducer: Sendable {
         (( cmux_e == 5 )) && [[ -f $cmux_d/\#(spool.environmentKeysName) ]] || cmux_fallback "$1"
         cmux_r="\#(AgentHookSpoolRecord.formatMarker)"$'\n'"\#(agent)"$'\n'"$2"$'\n'
         for cmux_k in ${(f)"$(<$cmux_d/\#(spool.environmentKeysName))"}; do (( ${+parameters[$cmux_k]} )) && cmux_r+="$cmux_k=${(P)cmux_k}"$'\0'; done
+        cmux_r+="\#(AgentHookDeliveryEnvironment.admissionTimestampKey)=$cmux_capture_ms"$'\0'
         cmux_r+=$'\0'"$cmux_p"
         (( ${#cmux_r} <= \#(AgentHookSpoolDirectory.maximumRecordBytes) )) || cmux_fallback "$1"
         umask 077
-        cmux_n=$cmux_d/$epochtime[1].$epochtime[2]-$$
+        cmux_publication=($epochtime)
+        cmux_n=$cmux_d/$cmux_publication[1].$cmux_publication[2]-$$
         { print -rn -- "$cmux_r" >| $cmux_n.tmp && mv -f -- $cmux_n.tmp $cmux_n\#(spool.recordSuffix); } 2>/dev/null || { rm -f -- $cmux_n.tmp 2>/dev/null; cmux_fallback "$1"; }
         if zsystem flock -t 0 -r -f cmux_l $cmux_d/\#(spool.forwarderLockName) 2>/dev/null; then
           zsystem flock -u $cmux_l

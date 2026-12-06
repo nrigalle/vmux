@@ -8,6 +8,13 @@ enum ControlSidebarPanelOwner {
     case workspace(Workspace)
     case dock(DockSplitStore)
 
+    func terminalPanel(id: UUID) -> TerminalPanel? {
+        switch self {
+        case .workspace(let workspace): workspace.terminalPanel(for: id)
+        case .dock(let dock): dock.panels[id] as? TerminalPanel
+        }
+    }
+
     var id: UUID {
         switch self {
         case .workspace(let workspace): workspace.id

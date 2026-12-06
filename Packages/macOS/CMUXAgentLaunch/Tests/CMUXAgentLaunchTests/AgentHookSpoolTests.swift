@@ -66,7 +66,9 @@ struct AgentHookSpoolTests {
         defer { spool.removeAll() }
         let lifetime = try #require(spool.lock(AgentHookSpoolDirectory.forwarderLockName, blocking: false))
         let payload = Data("{\"tool_name\":\"Read\",\"x\":\"日本語 'quoted' $HOME\\n\"}".utf8)
+        let beforeHook = Int64(Date().timeIntervalSince1970 * 1_000)
         #expect(try runHook(spool, subcommand: "pre-tool-use", payload: payload) == "{}\n")
+        let afterHook = Int64(Date().timeIntervalSince1970 * 1_000)
         let published = records(spool)
         withExtendedLifetime(lifetime) {}
         #expect(published.count == 1)
@@ -74,6 +76,9 @@ struct AgentHookSpoolTests {
         #expect(record.agent == "claude")
         #expect(record.subcommand == "pre-tool-use")
         #expect(record.payload == payload)
+        let capturedAt = try #require(record.capturedAtMs)
+        #expect((beforeHook...afterHook).contains(capturedAt))
+        #expect(record.environment[AgentHookDeliveryEnvironment.admissionTimestampKey] == String(capturedAt))
         #expect(record.environment["CMUX_SURFACE_ID"] == "22222222-2222-2222-2222-222222222222")
         // The hook shell's parent is the agent when the wrapper did not export a PID.
         #expect(Int(record.environment["CMUX_CLAUDE_PID"] ?? "").map { $0 > 1 } == true)
@@ -87,8 +92,17 @@ struct AgentHookSpoolTests {
         let spool = try makeSpool()
         defer { spool.removeAll() }
         let payload = Data("{\"session_id\":\"s\",\"n\":1}".utf8)
-        let output = try runHook(spool, subcommand: "stop", payload: payload)
-        #expect(output == "FALLBACK" + String(decoding: payload, as: UTF8.self))
+        let beforeHook = Int64(Date().timeIntervalSince1970 * 1_000)
+        let output = try runHook(
+            spool, subcommand: "stop", payload: payload,
+            fallback: #"printf '%s\n' "$CMUX_AGENT_HOOK_ADMITTED_AT_MS"; /bin/cat"#
+        )
+        let afterHook = Int64(Date().timeIntervalSince1970 * 1_000)
+        let lines = output.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        try #require(lines.count == 2)
+        let captured = try #require(Int64(lines[0]))
+        #expect((beforeHook...afterHook).contains(captured))
+        #expect(lines[1] == String(decoding: payload, as: UTF8.self))
         #expect(spool.publishedRecordNames().isEmpty)
     }
 
@@ -126,6 +140,10 @@ struct AgentHookSpoolTests {
         let early = try #require(AgentHookSpoolRecordName("1790000000.99000000-5.rec"))
         let late = try #require(AgentHookSpoolRecordName("1790000000.100000000-4.rec"))
         #expect(early < late)
+        #expect(early.capturedAtMs == 1_790_000_000_099)
+        #expect(late.capturedAtMs == 1_790_000_000_100)
+        #expect(AgentHookSpoolRecordName("1790000000.1000000000-4.rec") == nil)
+        #expect(AgentHookSpoolRecordName("9223372036854776.1-4.rec") == nil)
         #expect(AgentHookSpoolRecordName("keys") == nil)
         #expect(AgentHookSpoolRecordName("1.2-3.tmp") == nil)
         #expect(AgentHookSpoolRecordName("1.2--3.rec") == nil)

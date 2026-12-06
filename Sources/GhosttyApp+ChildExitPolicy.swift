@@ -43,8 +43,12 @@ extension GhosttyApp {
                 guard GhosttyApp.terminalSurfaceRegistry.surface(id: runtimeSurface.id) === runtimeSurface else { return }
                 if let tabId, let surfaceId,
                    let manager = app.tabManagerFor(tabId: tabId) ?? app.tabManager,
-                   let workspace = manager.tabs.first(where: { $0.id == tabId }) {
+                   let workspace = manager.tabs.first(where: { $0.id == tabId }),
+                   workspace.panels[surfaceId] != nil {
                     workspace.dropTransientProgramStatus(panelId: surfaceId)
+                } else if let surfaceId,
+                          let dock = DockSplitStore.liveStores.first(where: { $0.containsPanel(surfaceId) }) {
+                    dock.finishReportedAgentStatus(panelId: surfaceId)
                 }
                 if !keepSurfaceVisible,
                    let surfaceId,

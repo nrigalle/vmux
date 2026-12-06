@@ -6377,6 +6377,7 @@ struct CMUXCLI {
     }
 
     func run() async throws {
+        let invocationStartedAtMs = Int64(Date().timeIntervalSince1970 * 1_000)
         let processEnv = ProcessInfo.processInfo.environment
         // The resolver has stable debug/release fallbacks at runtime, but its
         // API remains optional for callers that do not need a bundle ID.
@@ -6481,6 +6482,14 @@ struct CMUXCLI {
             idFormatArg = parsedIDFormat
         }
         let commandArgs = presentationOptions.remaining
+        let hookTarget = command == "hooks" ? commandArgs.first?.lowercased() : nil
+        if ["claude-hook", "codex-hook", "feed-hook"].contains(command)
+            || hookTarget.map({ $0 == "enqueue" || $0 == "feed" || Self.agentDef(named: $0) != nil }) == true {
+            // Capture before the hook can block on stdin, the app or route resolution.
+            let key = AgentHookDeliveryEnvironment.admissionTimestampKey
+            let earlier = processEnv[key].flatMap(Int64.init).flatMap { $0 >= 0 ? $0 : nil }
+            setenv(key, String(min(earlier ?? invocationStartedAtMs, invocationStartedAtMs)), 1)
+        }
         if try runGuideCommand(command: command, commandArgs: commandArgs, jsonOutput: jsonOutput) {
             return
         }
@@ -8846,6 +8855,21 @@ struct CMUXCLI {
 
         case "current":
             try runCurrentCommand(commandArgs: commandArgs, client: client, jsonOutput: jsonOutput)
+
+        case "status":
+            guard commandArgs.allSatisfy({ $0 == "--json" }) else {
+                throw CLIError(message: "cmux status [--json]")
+            }
+            let payload = try client.sendV2(method: "system.agent_status")
+            if jsonOutput || commandArgs.contains("--json") {
+                print(jsonString(payload))
+            } else {
+                for row in payload["surfaces"] as? [[String: Any]] ?? [] {
+                    guard let surface = row["surface_id"] as? String,
+                          let state = row["state"] as? String else { continue }
+                    print("\(surface)  \(state)")
+                }
+            }
 
         case "tree":
             try runTreeCommand(commandArgs: commandArgs, client: client, jsonOutput: jsonOutput, idFormat: idFormat, preserveStableWorkspaceIDs: preservesStableIDsByDefault)
@@ -22577,6 +22601,8 @@ struct CMUXCLI {
             return Self.glaedaUsage
         case "current":
             return CurrentCommand.usage
+        case "status":
+            return "cmux status [--json]"
         case "tree":
             return """
             Usage: cmux tree [flags]
@@ -42396,6 +42422,9 @@ export default {
             "hook_event_name": hookEventName,
             "_source": source,
         ]
+        if let occurredAt = Self.semanticOccurredAtMs(parsedInput.rawObject ?? parsedInput.object) {
+            event["occurred_at_ms"] = occurredAt
+        }
         if agentPid > 0 {
             event["_ppid"] = agentPid
         }

@@ -2,11 +2,53 @@ import CmuxAgentJournal
 import Foundation
 
 extension AgentJournalLifecycleCenter {
+    // Live hook evidence is scoped to the TerminalPanel instance. Moving the
+    // panel preserves it. A replacement gets a new boundary even if the
+    // surface UUID and provider session are reused.
+    struct HookReadiness {
+        private var boundary: Int64
+        private var atPrompt = false
+        private(set) var states: [String: AgentHibernationLifecycleState] = [:]
+
+        init(boundary: Int64 = Self.nowMs()) {
+            self.boundary = boundary
+        }
+
+        static func nowMs() -> Int64 {
+            Int64(Date().timeIntervalSince1970 * 1000)
+        }
+
+        mutating func prompt(at timestamp: Int64 = Self.nowMs()) {
+            guard !atPrompt else { return }
+            atPrompt = true
+            boundary = max(boundary, timestamp)
+            states.removeAll(keepingCapacity: true)
+        }
+
+        mutating func beginCommand() {
+            atPrompt = false
+        }
+
+        // One pass over this provider's live sessions. History from a prior
+        // process must not supply the state of the replacement.
+        mutating func receive(key: String, sessions: [AgentSessionLifecycleState]) {
+            guard AgentHibernationLifecycleStatusKeys.isAllowed(key) else { return }
+            let cutoff = boundary
+            let phase = sessions.lazy
+                .filter { !$0.ended && $0.lastOccurredAtMs > cutoff }
+                .map(\.phase)
+                .max { $0.combinePrecedence < $1.combinePrecedence }
+            states[key] = phase.map(AgentJournalLifecycleCenter.lifecycle(for:))
+        }
+    }
+
     // MARK: - Consumer
 
     struct LifecycleApplication: Sendable {
         let assignment: AgentLifecycleAssignment
         let workspaceHint: String?
+        let statusSessions: [AgentSessionLifecycleState]
+        let previousSurfaceSessions: [String: [AgentSessionLifecycleState]]
         /// The meaningful transition this live event caused, if any. Drives
         /// agent-activity sidebar ordering; startup replay never sets it.
         let activity: AgentLifecycleActivity?
@@ -31,7 +73,7 @@ extension AgentJournalLifecycleCenter {
         let previousPhase = canonical.draft.surfaceId.flatMap {
             state.combinedPhase(surfaceId: $0, agentKey: canonical.agentKey)
         }
-        reducer.apply(canonical, to: &state)
+        let moves = reducer.applyReportingMoves(canonical, to: &state)
         guard canonical.draft.unattributedReason == nil else {
             publishUnattributedDiagnostic(canonical)
             return nil
@@ -49,6 +91,12 @@ extension AgentJournalLifecycleCenter {
                 phase: phase
             ),
             workspaceHint: canonical.draft.workspaceId,
+            statusSessions: state.sessions[surfaceId]?[canonical.agentKey].map {
+                Array($0.values)
+            } ?? [],
+            previousSurfaceSessions: Dictionary(uniqueKeysWithValues: moves.priorSurfaces.map {
+                ($0, state.sessions[$0]?[canonical.agentKey].map { Array($0.values) } ?? [])
+            }),
             activity: AgentLifecycleActivity.classify(
                 event: sourceKind ?? canonical.kind,
                 from: previousPhase,
@@ -211,9 +259,22 @@ extension AgentJournalLifecycleCenter {
     }
 
     @MainActor
+    static func updateHookReadiness(
+        surfaceID: String, key: String, sessions: [AgentSessionLifecycleState]
+    ) {
+        guard let id = UUID(uuidString: surfaceID) else { return }
+        let terminal = AppDelegate.shared?.workspaceContainingPanel(
+            panelId: id, preferredWorkspaceId: nil
+        )?.workspace.terminalPanel(for: id)
+            ?? DockSplitStore.liveStores.lazy.compactMap { $0.panels[id] as? TerminalPanel }.first
+        terminal?.agentHookReadiness.receive(key: key, sessions: sessions)
+    }
+
+    @MainActor
     static func apply(
         _ assignment: AgentLifecycleAssignment,
         workspaceHint: String?,
+        statusSessions: [AgentSessionLifecycleState]? = nil,
         activity: AgentLifecycleActivity? = nil,
         settledDrainedBackgroundWork: Bool = false
     ) {
@@ -247,6 +308,9 @@ extension AgentJournalLifecycleCenter {
             )
 #endif
             return
+        }
+        if let statusSessions, let terminal = owner.terminalPanel(id: panelId) {
+            terminal.agentHookReadiness.receive(key: assignment.agentKey, sessions: statusSessions)
         }
         if let phase = assignment.phase {
             owner.setAgentLifecycle(

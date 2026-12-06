@@ -27,6 +27,8 @@ extension ControlCommandCoordinator {
             return systemIdentify(request.params, context: context)
         case "system.tree":
             return systemTree(request.params, context: context)
+        case "system.agent_status":
+            return .ok(.object(["surfaces": .array(systemContext?.controlAgentStatusRows() ?? [])]))
         case "auth.login":
             return authLogin()
         case "session.restore_previous":

@@ -105,9 +105,15 @@ final class AgentJournalLifecycleCenter: Sendable {
                         Self.apply(
                             application.assignment,
                             workspaceHint: application.workspaceHint,
+                            statusSessions: application.statusSessions,
                             activity: application.activity,
                             settledDrainedBackgroundWork: application.settledDrainedBackgroundWork
                         )
+                        for (surface, sessions) in application.previousSurfaceSessions {
+                            Self.updateHookReadiness(
+                                surfaceID: surface, key: application.assignment.agentKey, sessions: sessions
+                            )
+                        }
                     }
                 }
                 // Live events only: the startup replay folds history through

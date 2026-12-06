@@ -42,6 +42,58 @@ extension TerminalController: ControlSystemContext {
         return JSONValue(foundationObject: v2Identify(params: foundationParams)) ?? .object([:])
     }
 
+    // Visits each window, workspace and Dock panel once. Space is linear in
+    // the number of terminal surfaces returned to the caller.
+    func controlAgentStatusRows() -> [JSONValue] {
+        guard let app = AppDelegate.shared else { return [] }
+        var rows: [JSONValue] = []
+        var emittedPanels: Set<UUID> = []
+        func append(
+            workspaceID: UUID,
+            panelID: UUID,
+            status: (state: String, source: String?, kind: String?)
+        ) {
+            guard emittedPanels.insert(panelID).inserted else { return }
+            rows.append(.object([
+                "workspace_id": .string(workspaceID.uuidString),
+                "surface_id": .string(panelID.uuidString),
+                "surface_ref": .string(v2EnsureHandleRef(kind: .surface, uuid: panelID)),
+                "state": .string(status.state),
+                "source": status.source.map(JSONValue.string) ?? .null,
+                "kind": status.kind.map(JSONValue.string) ?? .null,
+            ]))
+        }
+        for window in app.listMainWindowSummaries() {
+            guard let manager = app.tabManagerFor(windowId: window.windowId) else { continue }
+            for workspace in manager.tabs {
+                for (panelID, panel) in workspace.panels where panel is TerminalPanel {
+                    append(
+                        workspaceID: workspace.id,
+                        panelID: panelID,
+                        status: workspace.reportedAgentStatus(panelId: panelID)
+                    )
+                }
+                let docks = controlTopologyDocks(
+                    workspace: workspace, tabManager: manager, includeGlobalDock: workspace.id == manager.selectedTabId
+                )
+                for dock in docks {
+                    for panel in dock.panels.values {
+                        guard let terminal = panel as? TerminalPanel else { continue }
+                        append(
+                            workspaceID: dock.workspaceId,
+                            panelID: terminal.id,
+                            status: Workspace.reportedAgentStatus(
+                                osc: dock.programStatusStoresByPanelId[terminal.id]?.agentStatusRecord(),
+                                hookStates: terminal.agentHookReadiness.states
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return rows
+    }
+
     // MARK: - system.tree window walk
 
     func controlSystemTreeWindows(

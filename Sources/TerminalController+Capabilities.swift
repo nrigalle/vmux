@@ -35,6 +35,7 @@ extension TerminalController {
             "coderouter.handoff.arm",
             "system.identify",
             "system.tree",
+            "system.agent_status",
             "sidebar.custom.open",
             "system.top",
             "system.memory",

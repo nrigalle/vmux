@@ -1,3 +1,4 @@
+import CMUXAgentLaunch
 import CmuxAgentJournal
 import Foundation
 
@@ -74,6 +75,7 @@ extension CMUXCLI {
         for key in ["occurred_at_ms", "timestamp_ms"] {
             if let value = object?[key] as? NSNumber, value.int64Value >= 0 { return value.int64Value }
         }
-        return nil
+        return ProcessInfo.processInfo.environment[AgentHookDeliveryEnvironment.admissionTimestampKey]
+            .flatMap(Int64.init)
     }
 }

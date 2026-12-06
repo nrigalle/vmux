@@ -5,9 +5,64 @@ import Foundation
 extension Workspace {
     static let programStatusKey = "program_status"
 
+    /// Reads the pane's OSC and agent hook stores without consuming either.
+    func reportedAgentStatus(panelId: UUID) -> (state: String, source: String?, kind: String?) {
+        Self.reportedAgentStatus(
+            osc: programStatusStoresByPanelId[panelId]?.agentStatusRecord(),
+            hookStates: terminalPanel(for: panelId)?.agentHookReadiness.states ?? [:]
+        )
+    }
+
+    static func reportedAgentStatus(
+        osc: ProgramStatusRecord?,
+        hookStates: [String: AgentHibernationLifecycleState]
+    ) -> (state: String, source: String?, kind: String?) {
+        var hookNeedsInput = false
+        var hookWorking = false
+        var hookIdle = false
+        // At most the fixed number of built-in hook providers. Manual
+        // workspace loaders and workspace-level statuses are excluded.
+        for key in AgentHibernationLifecycleStatusKeys.allowedStatusKeys {
+            switch hookStates[key] {
+            case .needsInput: hookNeedsInput = true
+            case .running, .backgroundWorkPending: hookWorking = true
+            case .idle: hookIdle = true
+            case .unknown, nil: break
+            }
+        }
+        if let osc, osc.state == .blocked {
+            return ("needs-you", "osc", osc.kind == .none ? nil : osc.kind.rawValue)
+        }
+        if hookNeedsInput {
+            return ("needs-you", "hook", nil)
+        }
+        if osc?.state == .working {
+            return ("working", "osc", nil)
+        }
+        if hookWorking {
+            return ("working", "hook", nil)
+        }
+        switch osc?.state {
+        case .error: return ("needs-you", "osc", nil)
+        case .done: return ("done", "osc", nil)
+        default: break
+        }
+        if hookIdle {
+            return ("done", "hook", nil)
+        }
+        if osc?.state == .idle {
+            return ("idle", "osc", nil)
+        }
+        return ("unknown", nil, nil)
+    }
+
     /// Applies one OSC 7501 report and publishes the resulting safe snapshot.
     func applyProgramStatus(_ report: ProgramStatusReport, panelId: UUID) {
         guard panels[panelId] != nil else { return }
+        if report.event == .promptStart {
+            terminalPanel(for: panelId)?.agentHookReadiness.prompt()
+            recordProgramStatusPromptBoundary(panelId: panelId)
+        }
         // Every shell prompt emits a prompt-start event; panes that never
         // reported program status have nothing to drop. A clear has nothing to remove either.
         if report.event == .promptStart || report.state == .clear,
@@ -26,6 +81,8 @@ extension Workspace {
 
     /// Removes working and blocked records after prompt-idle or child exit.
     func dropTransientProgramStatus(panelId: UUID) {
+        terminalPanel(for: panelId)?.agentHookReadiness.prompt()
+        recordProgramStatusPromptBoundary(panelId: panelId)
         let previousStore = programStatusStoresByPanelId[panelId] ?? ProgramStatusRecordStore()
         let updatedStore = updateProgramStatusStore(panelId: panelId, createIfMissing: false) { $0.dropTransient() }
         guard let store = updatedStore else { return }
@@ -36,6 +93,12 @@ extension Workspace {
             event: .transientDrop,
             store: store
         )
+    }
+
+    private func recordProgramStatusPromptBoundary(panelId: UUID) {
+        guard var store = programStatusStoresByPanelId[panelId] else { return }
+        store.recordShellPromptBoundary()
+        programStatusStoresByPanelId[panelId] = store
     }
 
     /// Removes done and error records after the user returns to a pane.

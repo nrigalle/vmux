@@ -310,7 +310,7 @@ extension DockSplitStore {
             manuallyUnread: wasManuallyUnread,
             restoredUnreadIndicator: preservedTransfer?.restoredUnreadIndicator,
             promptState: preservedTransfer?.promptState,
-            programStatusStore: preservedTransfer?.programStatusStore,
+            programStatusStore: programStatusStoresByPanelId[panelId] ?? preservedTransfer?.programStatusStore,
             restorableAgent: transferredRestorableAgent,
             restorableAgentResumeState: transferredResumeState,
             restoredAgentCompletedGeneration: transferredCompletedGeneration,
@@ -394,6 +394,7 @@ extension DockSplitStore {
         // read is unavailable.
         setDetachedSurfaceTransfer(detached, forPanelID: detached.panelId)
         adoptSessionRestoreState(from: detached)
+        programStatusStoresByPanelId[detached.panelId] = detached.programStatusStore
         let kind = detached.kind ?? Self.surfaceKind(for: panel)
         let restoredIconImageData = detached.panel is TerminalPanel ? nil : detached.iconImageData
         guard let newTabId = bonsplitController.createTab(
@@ -499,6 +500,7 @@ extension DockSplitStore {
         panels[detached.panelId] = panel
         setDetachedSurfaceTransfer(detached, forPanelID: detached.panelId)
         adoptSessionRestoreState(from: detached)
+        programStatusStoresByPanelId[detached.panelId] = detached.programStatusStore
         bindSurface(tab.id, toPanelId: detached.panelId)
 
         let newPane = withProgrammaticDockSplit {

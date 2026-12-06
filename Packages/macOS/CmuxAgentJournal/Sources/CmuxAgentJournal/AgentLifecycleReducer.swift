@@ -29,6 +29,29 @@ public struct AgentLifecycleReducer: Sendable {
         _ event: AgentJournalEvent,
         to state: inout AgentLifecycleReducerState
     ) -> Bool {
+        applyReportingMoves(event, to: &state).phaseChanged
+    }
+
+    /// Folds the event and returns the previous surfaces retired by a session move.
+    ///
+    /// - Parameters:
+    ///   - event: The committed journal event.
+    ///   - state: The accumulated state to mutate.
+    /// - Returns: The phase-change flag and the exact prior surfaces whose session moved.
+    public func applyReportingMoves(
+        _ event: AgentJournalEvent,
+        to state: inout AgentLifecycleReducerState
+    ) -> (phaseChanged: Bool, priorSurfaces: [String]) {
+        var priorSurfaces: [String] = []
+        let changed = apply(event, to: &state, priorSurfaces: &priorSurfaces)
+        return (changed, priorSurfaces)
+    }
+
+    private func apply(
+        _ event: AgentJournalEvent,
+        to state: inout AgentLifecycleReducerState,
+        priorSurfaces: inout [String]
+    ) -> Bool {
         state.advanceHead(to: event.sequence)
         guard event.draft.unattributedReason == nil else {
             state.recordUnattributed(event)
@@ -158,6 +181,7 @@ public struct AgentLifecycleReducer: Sendable {
                 sessionKey: sessionKey,
                 at: event.sequence
             )
+            priorSurfaces.append(location.surfaceId)
         }
         let next = AgentSessionLifecycleState(
             phase: transition.phase,

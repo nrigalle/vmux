@@ -115,7 +115,7 @@ public struct AgentHookSpoolDirectory: Sendable {
     /// - Returns: The decoded record when this call removed it; `nil` when
     ///   another process claimed it first or the record is malformed.
     public func claim(name: String) -> AgentHookSpoolRecord? {
-        guard AgentHookSpoolRecordName(name) != nil else { return nil }
+        guard let recordName = AgentHookSpoolRecordName(name) else { return nil }
         let path = url.appendingPathComponent(name).path
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
@@ -131,7 +131,14 @@ public struct AgentHookSpoolDirectory: Sendable {
         // The unlink is the claim. A producer that reclaimed its own record
         // first wins, and this drainer must not admit a second copy.
         guard unlink(path) == 0, !bytes.isEmpty else { return nil }
-        return AgentHookSpoolRecord(data: Data(bytes))
+        guard let record = AgentHookSpoolRecord(data: Data(bytes)) else { return nil }
+        let publishedAt = recordName.capturedAtMs
+        let recordedCapture = record.environment[AgentHookDeliveryEnvironment.admissionTimestampKey]
+            .flatMap(Int64.init).flatMap { $0 >= 0 ? $0 : nil }
+        return AgentHookSpoolRecord(
+            agent: record.agent, subcommand: record.subcommand, environment: record.environment,
+            payload: record.payload, capturedAtMs: min(recordedCapture ?? publishedAt, publishedAt)
+        )
     }
 
     /// Takes a write lock on one of the spool's lock files.

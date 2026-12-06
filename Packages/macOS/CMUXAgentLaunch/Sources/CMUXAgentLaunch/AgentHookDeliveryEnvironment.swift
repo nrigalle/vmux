@@ -9,6 +9,9 @@ import Foundation
 public struct AgentHookDeliveryEnvironment: Sendable {
     /// Dead-letter file override read by the CLI's journal emitter.
     public static let deadLetterPathKey = "CMUX_AGENT_JOURNAL_DEAD_LETTER_PATH"
+    /// Local capture time, supplied by the hook producer or direct CLI invocation.
+    /// The app queue fills it in for reports from older clients.
+    public static let admissionTimestampKey = "CMUX_AGENT_HOOK_ADMITTED_AT_MS"
     /// Hook session, ledger and monitor-lease store override read by the CLI.
     public static let hookStateDirectoryKey = "CMUX_AGENT_HOOK_STATE_DIR"
 

@@ -202,7 +202,7 @@ struct AgentHookDeliveryProcess: Sendable {
            !socketCapability.isEmpty {
             socketAuthentication["CMUX_SOCKET_CAPABILITY"] = socketCapability
         }
-        return AgentHookDeliveryEnvironment().environment(
+        var environment = AgentHookDeliveryEnvironment().environment(
             ambient: ProcessInfo.processInfo.environment,
             event: event.environment,
             relayBacked: event.relayBacked,
@@ -211,6 +211,11 @@ struct AgentHookDeliveryProcess: Sendable {
             bundleIdentifier: Bundle.main.bundleIdentifier,
             socketAuthentication: socketAuthentication
         )
+        if environment[AgentHookDeliveryEnvironment.admissionTimestampKey] == nil,
+           let timestamp = event.queueAdmissionTimestampMs {
+            environment[AgentHookDeliveryEnvironment.admissionTimestampKey] = String(timestamp)
+        }
+        return environment
     }
 
     private func awaitCompletion(

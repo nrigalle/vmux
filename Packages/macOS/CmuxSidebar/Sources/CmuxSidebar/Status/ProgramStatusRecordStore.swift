@@ -182,6 +182,7 @@ public struct ProgramStatusRecordStore: Equatable, Sendable {
 
     private var storage: [String: ProgramStatusRecord] = [:]
     private var nextUpdateOrder: UInt64 = 0
+    private var shellPromptOrder: UInt64 = 0
 
     public init() {}
 
@@ -254,6 +255,37 @@ public struct ProgramStatusRecordStore: Equatable, Sendable {
                 let right = Self.urgencyRank(rhs.state)
                 return left == right ? lhs.updateOrder < rhs.updateOrder : left < right
             }
+    }
+
+    /// Invalidate reports from the completed command for automation consumers.
+    /// The records themselves remain available to the sidebar and event stream.
+    public mutating func recordShellPromptBoundary() {
+        shellPromptOrder = nextUpdateOrder
+    }
+
+    /// The most actionable report from the current shell generation.
+    /// This scan is O(records) and uses constant additional space.
+    public func agentStatusRecord() -> ProgramStatusRecord? {
+        var winner: ProgramStatusRecord?
+        for record in storage.values where record.updateOrder > shellPromptOrder {
+            if let current = winner {
+                let left = Self.agentStatusRank(current.state)
+                let right = Self.agentStatusRank(record.state)
+                if (left, current.updateOrder) >= (right, record.updateOrder) { continue }
+            }
+            winner = record
+        }
+        return winner
+    }
+
+    private static func agentStatusRank(_ state: ProgramStatusState) -> Int {
+        switch state {
+        case .blocked: 4
+        case .working: 3
+        case .error: 2
+        case .done: 1
+        case .idle, .clear: 0
+        }
     }
 
     /// Returns a record by id.

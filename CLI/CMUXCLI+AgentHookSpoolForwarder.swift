@@ -226,6 +226,9 @@ extension CMUXCLI {
             return
         }
         var environment = record.environment
+        if let capturedAtMs = record.capturedAtMs {
+            environment[AgentHookDeliveryEnvironment.admissionTimestampKey] = String(capturedAtMs)
+        }
         if agentExited,
            let surfaceID = environment["CMUX_SURFACE_ID"],
            UUID(uuidString: surfaceID) != nil {

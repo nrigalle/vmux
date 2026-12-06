@@ -33,6 +33,7 @@ struct AgentHookDeliveryEvent: Sendable {
         "PWD",
         "CMUX_AGENT_HOOK_STATE_DIR", "CMUX_AGENT_HOOK_SUPPRESS_VISIBLE_MUTATIONS",
         AgentHookDeliveryEnvironment.deadLetterPathKey,
+        AgentHookDeliveryEnvironment.admissionTimestampKey,
         AgentHookDeliveryPolicy.routeSnapshotEnvironmentKey,
         "CMUX_AGENT_LAUNCH_ARGV_B64", "CMUX_AGENT_LAUNCH_CWD",
         "CMUX_AGENT_LAUNCH_EXECUTABLE", "CMUX_AGENT_LAUNCH_KIND",
@@ -53,6 +54,7 @@ struct AgentHookDeliveryEvent: Sendable {
     let environment: [String: String]
     let sessionID: String?
     private(set) var queueAdmissionInstant: ContinuousClock.Instant?
+    private(set) var queueAdmissionTimestampMs: Int64?
 
     /// Events for one socket and surface retain lifecycle order. The agent PID
     /// is the fallback identity when no surface is available.
@@ -122,6 +124,7 @@ struct AgentHookDeliveryEvent: Sendable {
         self.environment = environment
         self.sessionID = Self.sessionID(from: payload)
         self.queueAdmissionInstant = nil
+        self.queueAdmissionTimestampMs = nil
     }
 
     /// Builds a relay-backed session event for an agent the Mac observes
@@ -188,6 +191,7 @@ struct AgentHookDeliveryEvent: Sendable {
     func admittedToQueue(at instant: ContinuousClock.Instant) -> Self {
         var admitted = self
         admitted.queueAdmissionInstant = instant
+        admitted.queueAdmissionTimestampMs = Int64(Date().timeIntervalSince1970 * 1000)
         return admitted
     }
 

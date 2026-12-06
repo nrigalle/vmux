@@ -24,6 +24,7 @@ final class TerminalPanel: Panel, ObservableObject {
 
     /// The underlying terminal surface
     let surface: TerminalSurface
+    var agentHookReadiness = AgentJournalLifecycleCenter.HookReadiness()
     private(set) var hasReceivedExplicitInput = false
 
     func recordExplicitInput() {

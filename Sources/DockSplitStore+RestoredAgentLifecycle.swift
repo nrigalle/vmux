@@ -19,6 +19,7 @@ extension DockSplitStore {
         invalidatedCachedTransferAgentSessionPanelIds.remove(panelId)
         replacedCachedTransferAgentSessionPanelIds.remove(panelId)
         agentRuntimeByPanelId.removeValue(forKey: panelId)
+        programStatusStoresByPanelId.removeValue(forKey: panelId)
         syncAgentNeedsInputAttention(panelId: panelId, runtime: nil)
         restoredPanelTitleBoundariesByPanelId.removeValue(forKey: panelId)
     }
@@ -28,6 +29,9 @@ extension DockSplitStore {
         flushPendingTerminalTitleUpdate(panelId: panelId)
         let previousState = terminal.shellActivity.state
         terminal.updateShellActivityState(state)
+        if previousState != state && state == .promptIdle {
+            finishReportedAgentStatus(panelId: panelId)
+        }
         // A transferred terminal can already report promptIdle before the
         // destination receives its first prompt marker. Replaying that
         // idempotent marker is still meaningful to the restore boundary: it
@@ -305,6 +309,26 @@ extension DockSplitStore {
             runtime.agentPIDKeys.insert(key)
         }
         return didReplaceRuntime
+    }
+
+    func applyProgramStatus(_ report: ProgramStatusReport, panelId: UUID) {
+        guard panels[panelId] != nil else { return }
+        if report.event == .promptStart {
+            finishReportedAgentStatus(panelId: panelId)
+            return
+        }
+        var store = programStatusStoresByPanelId[panelId] ?? ProgramStatusRecordStore()
+        store.apply(report)
+        programStatusStoresByPanelId[panelId] = store
+    }
+
+    func finishReportedAgentStatus(panelId: UUID) {
+        if var store = programStatusStoresByPanelId[panelId] {
+            store.recordShellPromptBoundary()
+            store.dropTransient()
+            programStatusStoresByPanelId[panelId] = store
+        }
+        (panels[panelId] as? TerminalPanel)?.agentHookReadiness.prompt()
     }
 
     func setAgentLifecycle(

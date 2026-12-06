@@ -15,6 +15,17 @@ rsync -a ~/Photos backup:/photos && status done "Photos synced" || status error 
 Programs can detect support with `printf '\e]7501;?\e\\'`; cmux answers with the same bytes. The
 `xterm-ghostty` terminfo entry also carries the `Pst` capability.
 
+## Reading agent state
+
+`cmux status --json` lists the current state of every local terminal surface. Each row
+has a workspace ID, a surface ID and ref, a state, a source (`osc` or `hook`) and an optional
+blocking kind (`permission`, `question` or `auth`). A surface with no report has
+state `unknown`. A hook idle report maps to `done`; an OSC idle report on its own
+maps to `idle`. A reported block takes precedence over activity. Active work takes
+precedence over completion or an older OSC error, including background work after
+an agent finishes its foreground turn. The snapshot contains
+no OSC message or title text and does not change the stored status.
+
 ## What cmux shows
 
 cmux keeps the records of each terminal pane separately and shows the most urgent one as a status

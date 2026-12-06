@@ -27,6 +27,9 @@ public struct AgentHookSpoolRecord: Sendable, Equatable {
     public let environment: [String: String]
     /// The hook's original stdin bytes.
     public let payload: Data
+    /// Capture time supplied when claiming a record. Legacy records derive
+    /// their capture time from the validated publication filename.
+    public let capturedAtMs: Int64?
 
     /// Creates a record value.
     ///
@@ -35,11 +38,16 @@ public struct AgentHookSpoolRecord: Sendable, Equatable {
     ///   - subcommand: The queued hook subcommand.
     ///   - environment: Captured hook environment values.
     ///   - payload: The hook's stdin bytes.
-    public init(agent: String, subcommand: String, environment: [String: String], payload: Data) {
+    ///   - capturedAtMs: The producer's capture time, if known.
+    public init(
+        agent: String, subcommand: String, environment: [String: String], payload: Data,
+        capturedAtMs: Int64? = nil
+    ) {
         self.agent = agent
         self.subcommand = subcommand
         self.environment = environment
         self.payload = payload
+        self.capturedAtMs = capturedAtMs
     }
 
     /// Decodes a record written by the shell producer.
@@ -78,9 +86,8 @@ public struct AgentHookSpoolRecord: Sendable, Equatable {
         )
     }
 
-    /// Encodes the record in the shell producer's format.
-    ///
-    /// - Returns: Bytes that ``init(data:)`` decodes to an equal record.
+    /// Encodes the record body in the shell producer's format.
+    /// The directory derives capture metadata from the environment and filename.
     public func encoded() -> Data {
         var data = Data("\(Self.formatMarker)\n\(agent)\n\(subcommand)\n".utf8)
         for key in environment.keys.sorted() {

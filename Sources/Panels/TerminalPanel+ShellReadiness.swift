@@ -8,6 +8,11 @@ extension TerminalPanel {
            !surface.isAwaitingStartupRestoreAdmission {
             restoreRecovery.state = nil
         }
+        if state == .promptIdle {
+            agentHookReadiness.prompt()
+        } else if state == .commandRunning {
+            agentHookReadiness.beginCommand()
+        }
         if shellActivity.state != state {
             shellActivity.state = state
         }

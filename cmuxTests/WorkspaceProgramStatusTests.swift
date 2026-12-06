@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CmuxSidebar
+import CmuxAgentJournal
 
 #if canImport(cmux_DEV)
 @testable import cmux_DEV
@@ -10,6 +11,130 @@ import CmuxSidebar
 
 @MainActor
 struct WorkspaceProgramStatusTests {
+    private func signal(
+        _ phase: AgentLifecyclePhase,
+        key: String,
+        to terminal: TerminalPanel
+    ) {
+        terminal.updateShellActivityState(.commandRunning)
+        terminal.agentHookReadiness.receive(key: key, sessions: [
+            AgentSessionLifecycleState(
+                phase: phase,
+                ended: false,
+                lastSequence: 1,
+                lastOccurredAtMs: AgentJournalLifecycleCenter.HookReadiness.nowMs() + 1
+            ),
+        ])
+    }
+
+    @Test func snapshotCombinesOSCAndHooksPerSurface() throws {
+        let workspace = Workspace()
+        let first = try #require(workspace.focusedPanelId)
+        let second = try #require(
+            workspace.newTerminalSplit(from: first, orientation: .horizontal, focus: false)
+        ).id
+        #expect(workspace.reportedAgentStatus(panelId: first).state == "unknown")
+        signal(.running, key: "claude_code", to: try #require(workspace.terminalPanel(for: first)))
+        signal(.idle, key: "codex", to: try #require(workspace.terminalPanel(for: second)))
+        #expect(workspace.reportedAgentStatus(panelId: first).source == "hook")
+        #expect(workspace.reportedAgentStatus(panelId: first).state == "working")
+        #expect(workspace.reportedAgentStatus(panelId: second).state == "done")
+
+        workspace.applyProgramStatus(
+            ProgramStatusReport(state: .working, app: "claude-code"), panelId: first
+        )
+        workspace.applyProgramStatus(
+            ProgramStatusReport(state: .blocked, kind: .permission, id: "dialog"), panelId: first
+        )
+        let blocked = workspace.reportedAgentStatus(panelId: first)
+        #expect(blocked.state == "needs-you")
+        #expect(blocked.source == "osc")
+        #expect(blocked.kind == "permission")
+        #expect(workspace.reportedAgentStatus(panelId: second).state == "done")
+
+        workspace.applyProgramStatus(
+            ProgramStatusReport(state: .clear, id: "dialog"), panelId: first
+        )
+        signal(.needsInput, key: "claude_code", to: try #require(workspace.terminalPanel(for: first)))
+        #expect(workspace.reportedAgentStatus(panelId: first).state == "needs-you")
+        #expect(workspace.reportedAgentStatus(panelId: first).source == "hook")
+
+        workspace.dropTransientProgramStatus(panelId: first)
+        #expect(workspace.reportedAgentStatus(panelId: first).state == "unknown")
+    }
+
+    @Test func snapshotKeepsBackgroundWorkVisibleAfterOSCCompletion() throws {
+        let workspace = Workspace()
+        let panel = try #require(workspace.focusedPanelId)
+        workspace.applyProgramStatus(ProgramStatusReport(state: .done, app: "claude-code"), panelId: panel)
+        signal(.backgroundWorkPending, key: "claude_code", to: try #require(workspace.terminalPanel(for: panel)))
+        #expect(workspace.reportedAgentStatus(panelId: panel).state == "working")
+        #expect(workspace.reportedAgentStatus(panelId: panel).source == "hook")
+
+        signal(.idle, key: "claude_code", to: try #require(workspace.terminalPanel(for: panel)))
+        #expect(workspace.reportedAgentStatus(panelId: panel).state == "done")
+        #expect(workspace.reportedAgentStatus(panelId: panel).source == "osc")
+    }
+
+    @Test func oldCompletionAndHookCannotAuthorizeNewShellCommand() throws {
+        let workspace = Workspace()
+        let panelID = try #require(workspace.focusedPanelId)
+        workspace.updatePanelShellActivityState(panelId: panelID, state: .commandRunning)
+        workspace.applyProgramStatus(ProgramStatusReport(state: .done, id: "previous"), panelId: panelID)
+        signal(.idle, key: "claude_code", to: try #require(workspace.terminalPanel(for: panelID)))
+        #expect(workspace.reportedAgentStatus(panelId: panelID).state == "done")
+
+        workspace.updatePanelShellActivityState(panelId: panelID, state: .promptIdle)
+        workspace.updatePanelShellActivityState(panelId: panelID, state: .commandRunning)
+        #expect(workspace.reportedAgentStatus(panelId: panelID).state == "unknown")
+        #expect(workspace.programStatusStoresByPanelId[panelID]?.mostUrgentRecord()?.state == .done)
+
+        workspace.applyProgramStatus(ProgramStatusReport(state: .idle, id: "new"), panelId: panelID)
+        #expect(workspace.reportedAgentStatus(panelId: panelID).state == "idle")
+    }
+
+    @Test func dockUsesItsOwnHookAndOSCState() throws {
+        let dock = DockSplitStore(workspaceId: UUID(), baseDirectoryProvider: { nil })
+        defer { dock.closeAllPanels() }
+        let paneID = try #require(dock.bonsplitController.allPaneIds.first)
+        let panelID = try #require(dock.newSurface(kind: .terminal, inPane: paneID, focus: false))
+        let terminal = try #require(dock.panels[panelID] as? TerminalPanel)
+        func state() -> String {
+            Workspace.reportedAgentStatus(
+                osc: dock.programStatusStoresByPanelId[panelID]?.agentStatusRecord(),
+                hookStates: terminal.agentHookReadiness.states
+            ).state
+        }
+
+        signal(.running, key: "codex", to: terminal)
+        #expect(state() == "working")
+        dock.applyProgramStatus(
+            ProgramStatusReport(state: .blocked, kind: .question, id: "prompt"), panelId: panelID
+        )
+        #expect(state() == "needs-you")
+        dock.finishReportedAgentStatus(panelId: panelID)
+        #expect(state() == "unknown")
+    }
+
+    @Test func OSCOnlyPromptClearsHookReadinessWithNoProgramStore() throws {
+        for shellMarkerFirst in [true, false] {
+            let workspace = Workspace()
+            let id = try #require(workspace.focusedPanelId)
+            workspace.updatePanelShellActivityState(panelId: id, state: .commandRunning)
+            signal(.idle, key: "codex", to: try #require(workspace.terminalPanel(for: id)))
+            if shellMarkerFirst {
+                workspace.updatePanelShellActivityState(panelId: id, state: .promptIdle)
+            }
+            workspace.applyProgramStatus(
+                ProgramStatusReport(event: .promptStart, state: .idle),
+                panelId: id
+            )
+            #expect(workspace.reportedAgentStatus(panelId: id).state == "unknown")
+            workspace.updatePanelShellActivityState(panelId: id, state: .promptIdle)
+            #expect(workspace.reportedAgentStatus(panelId: id).state == "unknown")
+        }
+    }
+
     @Test func projectsMostUrgentPanelRecord() throws {
         let workspace = Workspace()
         let panelId = try #require(workspace.focusedPanelId)

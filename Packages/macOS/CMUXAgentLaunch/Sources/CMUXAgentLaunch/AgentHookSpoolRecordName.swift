@@ -7,6 +7,10 @@ struct AgentHookSpoolRecordName: Comparable {
     let nanoseconds: Int
     let pid: Int
 
+    var capturedAtMs: Int64 {
+        Int64(seconds) * 1_000 + Int64(nanoseconds / 1_000_000)
+    }
+
     init?(_ name: String) {
         guard name.hasSuffix(AgentHookSpoolDirectory.recordSuffix) else { return nil }
         let stem = name.dropLast(AgentHookSpoolDirectory.recordSuffix.count)
@@ -15,7 +19,8 @@ struct AgentHookSpoolRecordName: Comparable {
         let time = parts[0].split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
         guard time.count == 2,
               let seconds = Int(time[0]), seconds >= 0,
-              let nanoseconds = Int(time[1]), nanoseconds >= 0 else {
+              Int64(seconds) <= (Int64.max - 999) / 1_000,
+              let nanoseconds = Int(time[1]), (0..<1_000_000_000).contains(nanoseconds) else {
             return nil
         }
         self.seconds = seconds
