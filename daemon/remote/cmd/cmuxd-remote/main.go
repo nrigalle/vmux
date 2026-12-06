@@ -82,6 +82,8 @@ type rpcEvent struct {
 	Message         string `json:"message,omitempty"`
 	Error           string `json:"error,omitempty"`
 	Seq             uint64 `json:"seq,omitempty"`
+	// ExitCode is set on pty.exit when the session's command has finished.
+	ExitCode *int `json:"exit_code,omitempty"`
 }
 
 type rpcFrameWriter interface {
@@ -2992,7 +2994,7 @@ func (s *rpcServer) ptyAttachmentPump(ctx context.Context, attachment *wsPTYAtta
 						return
 					}
 				default:
-					_ = s.frameWriter.writeEvent(rpcPTYExitEvent(attachment))
+					_ = s.frameWriter.writeEvent(rpcPTYSessionEndEvent(attachment))
 					return
 				}
 			}

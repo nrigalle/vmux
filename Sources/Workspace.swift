@@ -1661,13 +1661,14 @@ extension Workspace {
                 return restoreDeviceDisplayPanel(snapshot, in: paneId)
             }
             let savedLocalPTYSlot = snapshot.terminal?.localPTYSlot
-            let restoresLocalPTY = savedLocalPTYSlot != nil
             let localPTYSlot = GhosttyApp.terminalSurfaceRegistry.surface(id: snapshot.id) == nil
                 ? savedLocalPTYSlot : nil
-            let restoredLocalPTYCommand = localPTYSlot.map {
-                LocalTerminalPTY.attachmentCommand(slot: $0, existing: true)
-                    ?? "printf '%s\\n' 'Local terminal daemon unavailable' >&2"
-            }
+            // A slot whose daemon is gone (the Mac restarted) restores like a
+            // plain surface, so its agent resumes, inside a new daemon on the
+            // same slot. A live, closed or unanswered slot only reattaches:
+            // its agent, if any, still runs or was ended on purpose.
+            let restartsLocalPTY = localPTYSlot.map { LocalTerminalPTY.slotState(slot: $0) == .gone } ?? false
+            let restoresLocalPTY = savedLocalPTYSlot != nil && !restartsLocalPTY
             let localTmuxStartCommand = sessionRestorePolicy
                 .localTmuxStartCommand(snapshot.terminal?.tmuxStartCommand)
             let snapshotRestorableAgent = localTmuxStartCommand == nil ? snapshot.terminal?.agent : nil
@@ -1680,7 +1681,10 @@ extension Workspace {
             let autoResumeAgentSessions = AgentSessionAutoResumeSettings.isEnabled(defaults: agentSessionAutoResumeDefaults)
             // Running agents and validated normally completed Claude sessions can resume.
             // wasAgentRunning == nil means a legacy snapshot; treat as true for backwards compatibility.
-            let agentWasRunningAtQuit = snapshot.terminal?.wasAgentRunning ?? true
+            // A persistent surface's agent runs on its daemon's terminal, so the
+            // save-time process scan of the panel cannot see it. When the daemon
+            // is gone but its slot was not closed, the restart ended the agent.
+            let agentWasRunningAtQuit = restartsLocalPTY || (snapshot.terminal?.wasAgentRunning ?? true)
             let remoteStartupCommand = remoteTerminalStartupCommand()
             let restoresRemoteWorkspaceTerminalSnapshot =
                 remoteStartupCommand != nil &&
@@ -1865,7 +1869,7 @@ extension Workspace {
             }()
             let restoredBindingLaunch = unresolvedBindingLaunch
             let restorableTmuxStartCommand = localTmuxStartCommand
-                ?? (!restoresLocalPTY && !restoreStartupBlocked &&
+                ?? (savedLocalPTYSlot == nil && !restoreStartupBlocked &&
                     liveSessionOwner == nil &&
                     !stablePanelHasLiveProcess &&
                     !suppressesResumeForBackgroundSession &&
@@ -2013,16 +2017,30 @@ extension Workspace {
             let restoredRemotePTYAttachCommand = restoredRemotePTYSessionID.map {
                 remotePTYAttachStartupCommand(sessionID: $0, remoteCommand: remoteConfiguration?.configuredRemoteCommand)
             }
+            let typedStartupInput = restoredBindingLaunch?.initialInput ??
+                restoredAgentResumeLaunch?.initialInput ??
+                deferredAgentResumeStartupInput ??
+                claudeBackgroundAttach?.startupInput
+            // After a restart the resume runs as the new daemon's own command,
+            // then a login shell: input typed into the surface could be lost
+            // before the attachment takes the terminal. Input that waits for
+            // admission stays typed.
+            let localPTYResumeCommand = restartsLocalPTY && deferredAgentResumeStartupInput == nil
+                ? typedStartupInput.map {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines) + "\nexec \"${SHELL:-/bin/sh}\" -l"
+                }
+                : nil
+            let restoredLocalPTYCommand = localPTYSlot.map {
+                LocalTerminalPTY.attachmentCommand(
+                    slot: $0, initialCommand: localPTYResumeCommand, existing: !restartsLocalPTY
+                ) ?? "printf '%s\\n' 'Local terminal daemon unavailable' >&2"
+            }
             let restoredStartupCommand =
                 restoredLocalPTYCommand
                 ?? restoredRemotePTYAttachCommand
                 ?? restoredTmuxStartupScript
-            let restoredStartupInput = !restoresLocalPTY && restoredRemotePTYAttachCommand == nil
-                ? (restoredBindingLaunch?.initialInput ??
-                    restoredAgentResumeLaunch?.initialInput ??
-                    deferredAgentResumeStartupInput ??
-                    claudeBackgroundAttach?.startupInput)
-                : nil
+            let restoredStartupInput = !restoresLocalPTY && localPTYResumeCommand == nil &&
+                restoredRemotePTYAttachCommand == nil ? typedStartupInput : nil
             let startupHandlesWorkingDirectory =
                 restoredTmuxStartupScript != nil ||
                 restoredAgentResumeLaunch != nil ||
@@ -2054,7 +2072,9 @@ extension Workspace {
                 guard restoredDirectoryIsLocalPath else { return candidate }
                 return OneShotTerminalLauncherStore.enterableWorkingDirectory(candidate)
             }()
-            let requestedWorkingDirectory = localPTYSlot == nil
+            // A reattached daemon keeps its own directory; a restarted one
+            // starts in the saved directory like a plain surface.
+            let requestedWorkingDirectory = localPTYSlot == nil || restartsLocalPTY
                 ? localWorkingDirectory ?? hostShellWorkingDirectory : nil
             let restoredAgentWillRunStartupInput =
                 restoredAgentResumeLaunch?.initialInput != nil ||
@@ -2072,6 +2092,18 @@ extension Workspace {
                     "autoResume=\(autoResumeAgentSessions ? 1 : 0) savedWasRunning=\(snapshot.terminal?.wasAgentRunning == true ? 1 : 0) " +
                     "restoreIndexUnavailable=\(restoreIndexUnavailable ? 1 : 0) startupBlocked=\(restoreStartupBlocked ? 1 : 0) " +
                     "typedStartup=\(restoredStartupInput == nil ? 0 : 1) replayScrollback=\(shouldReplayScrollback ? 1 : 0)"
+                )
+            }
+            if savedLocalPTYSlot != nil {
+                cmuxDebugLog(
+                    "session.restore.localPTY panel=\(snapshot.id.uuidString.prefix(5)) " +
+                    "slot=\(localPTYSlot == nil ? "attached" : "saved") restart=\(restartsLocalPTY ? 1 : 0) " +
+                    "baked=\(localPTYResumeCommand == nil ? 0 : 1) typed=\(typedStartupInput == nil ? 0 : 1) " +
+                    "liveOwner=\(liveSessionOwner == nil ? 0 : 1) liveProcess=\(stablePanelHasLiveProcess ? 1 : 0) " +
+                    "backgroundSuppressed=\(suppressesResumeForBackgroundSession ? 1 : 0) " +
+                    "hibernated=\(restoredHibernation == nil ? 0 : 1) binding=\(resumeBinding == nil ? 0 : 1) " +
+                    "startupBinding=\(resumeBindingForStartup == nil ? 0 : 1) " +
+                    "approvedBinding=\(effectiveResumeBindingForStartup == nil ? 0 : 1)"
                 )
             }
             if let resumeBinding {

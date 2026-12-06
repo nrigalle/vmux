@@ -150,6 +150,81 @@ type wsPTYAttachment struct {
 	ackMu           sync.Mutex
 	ackQueued       bool
 	ackSeq          uint64
+	// exit is the session's exit record; pty.exit reports its code once the
+	// session's command has been waited for.
+	exit *wsPTYExitRecord
+}
+
+// wsPTYExitRecord holds the exit status of a session's command. It is written
+// once by waitSessionProcess and read by every attachment's pty.exit event.
+// The PTY can reach EOF a moment before cmd.Wait returns, so a reader at
+// session end waits on ready (bounded) instead of reading too early.
+type wsPTYExitRecord struct {
+	mu    sync.Mutex
+	known bool
+	code  int
+	ready chan struct{} // closed by finish; made on first use
+}
+
+// wsPTYExitRecordWait bounds how long a session-end pty.exit waits for the
+// command's status after the PTY closed.
+const wsPTYExitRecordWait = 2 * time.Second
+
+// readyLocked returns the channel finish closes; r.mu must be held.
+func (r *wsPTYExitRecord) readyLocked() chan struct{} {
+	if r.ready == nil {
+		r.ready = make(chan struct{})
+	}
+	return r.ready
+}
+
+// finish stores the shell-style exit code of a waited command (its exit
+// status, or 128 plus the signal number) and wakes waiting readers. A nil
+// state (no command) only wakes them. Safe to call more than once.
+func (r *wsPTYExitRecord) finish(state *os.ProcessState) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if state != nil && !r.known {
+		code := state.ExitCode()
+		if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			code = 128 + int(status.Signal())
+		}
+		r.known, r.code = true, code
+	}
+	ready := r.readyLocked()
+	select {
+	case <-ready:
+	default:
+		close(ready)
+	}
+}
+
+// value returns the recorded exit code, and false while the command has not
+// been waited for.
+func (r *wsPTYExitRecord) value() (int, bool) {
+	if r == nil {
+		return 0, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.code, r.known
+}
+
+// await is value after waiting at most timeout for the command to be waited.
+func (r *wsPTYExitRecord) await(timeout time.Duration) (int, bool) {
+	if r == nil {
+		return 0, false
+	}
+	r.mu.Lock()
+	ready := r.readyLocked()
+	r.mu.Unlock()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ready:
+	case <-timer.C:
+	}
+	return r.value()
 }
 
 type wsPTYSessionKey struct {
@@ -214,6 +289,9 @@ type wsPTYSession struct {
 	// initialClaims counts the start owner and live joiners that must consume
 	// this exact generation rather than interpreting an early exit as absence.
 	initialClaims int
+	// exit is filled when cmd.Wait returns, before the PTY slave closes, so
+	// it is known by the time pumpSession closes done.
+	exit wsPTYExitRecord
 }
 
 type wsPTYSessionStart struct {
@@ -1237,6 +1315,7 @@ func (h *wsPTYHub) prepareAttachmentWithReservation(
 		persistent:  persistent,
 		inputSeqAck: inputSeqAck,
 		replayBytes: len(replay),
+		exit:        &session.exit,
 	}
 	if ok := attachment.enqueueReady(sessionID); !ok {
 		cancel()
@@ -1795,7 +1874,9 @@ func (h *wsPTYHub) sessionSnapshotLocked(session *wsPTYSession) map[string]any {
 func (h *wsPTYHub) waitSessionProcess(session *wsPTYSession) {
 	if session.cmd != nil {
 		_ = session.cmd.Wait()
+		session.exit.finish(session.cmd.ProcessState)
 	}
+	session.exit.finish(nil)
 	if session.tmpScript != "" {
 		_ = os.Remove(session.tmpScript)
 	}
@@ -2592,13 +2673,26 @@ func rpcPTYEventForFrame(attachment *wsPTYAttachment, frame wsPTYOutgoingFrame) 
 	return event
 }
 
+// rpcPTYExitEvent ends an attachment's stream. It carries exit_code when the
+// session's command has finished, so a local attachment can exit with it.
 func rpcPTYExitEvent(attachment *wsPTYAttachment) rpcEvent {
-	return rpcEvent{
+	event := rpcEvent{
 		Event:           "pty.exit",
 		SessionID:       attachment.sessionKey.sessionID,
 		AttachmentID:    attachment.id,
 		AttachmentToken: attachment.clientToken,
 	}
+	if code, ok := attachment.exit.value(); ok {
+		event.ExitCode = &code
+	}
+	return event
+}
+
+// rpcPTYSessionEndEvent is pty.exit after the session ended: it waits
+// (bounded) for the command's status, which can trail the PTY's EOF.
+func rpcPTYSessionEndEvent(attachment *wsPTYAttachment) rpcEvent {
+	_, _ = attachment.exit.await(wsPTYExitRecordWait)
+	return rpcPTYExitEvent(attachment)
 }
 
 func (a *wsPTYAttachment) closeNow() {

@@ -200,8 +200,15 @@ extension Workspace {
         markRemoteTerminalSessionLaunching(surfaceId: panelId)
         scheduleTerminalGeometryReconcile()
         scheduleFocusReconcile()
-        if replacementLocalPTYSlot != nil {
-            guard AppDelegate.shared?.saveLocalPTYSessionState() == true else { return nil }
+        if let replacementLocalPTYSlot {
+            guard AppDelegate.shared?.isTerminatingApp != true else { return nil }
+            // The old agent has already ended, so a pane held after a failed
+            // write would stay empty for good. Start the replacement anyway:
+            // if the app then crashes before its next save, the new daemon is
+            // unowned and the next launch's sweep ends it.
+            if AppDelegate.shared?.saveLocalPTYSessionState() != true {
+                LocalTerminalPTY.noteUnsavedReplacement(slot: replacementLocalPTYSlot)
+            }
             replacementPanel.surface.admitStartupRestoreRuntime()
         }
         return replacementPanel

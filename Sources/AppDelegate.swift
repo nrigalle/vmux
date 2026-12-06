@@ -1297,6 +1297,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var didArmSessionLaunchSentinel = false
     var didAttemptStartupSessionRestore = false
     var isApplyingSessionRestore = false
+    /// Persistent-terminal slots saved in the startup snapshot, by workspace;
+    /// set when a startup restore begins and consumed by its local PTY sweep.
+    var pendingLocalPTYSweepSlots: [UUID: Set<UUID>]?
     /// True only when it is safe to enumerate the window/tab tree for the v2
     /// control pre-mint pass (#2751): the initial session-restore decision has
     /// resolved (`didAttemptStartupSessionRestore`) AND no restore pass is
@@ -4177,6 +4180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
 
         guard let startupSnapshot else { return false }
+        pendingLocalPTYSweepSlots = Self.localPTYSlotsByWorkspace(in: startupSnapshot)
 
         let additionalWindows = Array(startupSnapshot
             .windows
@@ -4221,6 +4225,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         AgentJournalLifecycleCenter.shared.noteStartupReplayReady()
         if !isManualReopen {
             scheduleAgentSessionRecoveryAfterUncleanLaunchIfNeeded()
+        }
+        if !isManualReopen, let savedLocalPTYSlots = pendingLocalPTYSweepSlots {
+            pendingLocalPTYSweepSlots = nil
+            sweepUnownedLocalPTYSlots(savedSlotsByWorkspace: savedLocalPTYSlots)
         }
         startupSessionSnapshot = nil
         let wasApplyingSessionRestore = isApplyingSessionRestore
