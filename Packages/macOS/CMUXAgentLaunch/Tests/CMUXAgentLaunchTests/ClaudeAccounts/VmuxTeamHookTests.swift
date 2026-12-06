@@ -168,6 +168,33 @@ struct VmuxTeamHookTests {
         #expect(!lead.contains("\n") && !helper.contains("\n"))
     }
 
+    // MARK: Team pane (build-4b)
+
+    /// Team panes start with Claude's prompt suggestion off: a seat (TEAM_SEAT) or a pane with
+    /// a `by-pane` record (the lead after its first open), found under VMUX_TEAMS_DIR with `~`
+    /// read from the environment's HOME, as the wrapper's copy reads it. Counter-examples: a
+    /// lower-case or empty seat, a pane of no team, an id with no hex digit, a folder where
+    /// the record should be.
+    @Test func teamPaneIsASeatOrARecordedPane() throws {
+        let (root, _) = try Self.team()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let home = ["HOME": "/nonexistent-home"]
+        #expect(VmuxTeamHook.isTeamPane(environment: home.merging(["TEAM_SEAT": "HELPER-9"]) { $1 }))
+        #expect(!VmuxTeamHook.isTeamPane(environment: home.merging(["TEAM_SEAT": "helper-9"]) { $1 }))
+        #expect(!VmuxTeamHook.isTeamPane(environment: home.merging(["TEAM_SEAT": ""]) { $1 }))
+        #expect(VmuxTeamHook.isTeamPane(environment: Self.env(root, pane: Self.leadPane.lowercased())))
+        #expect(VmuxTeamHook.isTeamPane(environment: Self.env(root, pane: Self.helperPane)))
+        #expect(!VmuxTeamHook.isTeamPane(environment: Self.env(root, pane: Self.strangerPane)))
+        #expect(!VmuxTeamHook.isTeamPane(environment: Self.env(root, pane: "----")))
+        let parent = (root as NSString).deletingLastPathComponent
+        let tilde = ["HOME": parent, "VMUX_TEAMS_DIR": "~/" + (root as NSString).lastPathComponent, "CMUX_STABLE_SURFACE_ID": Self.leadPane]
+        #expect(VmuxTeamHook.isTeamPane(environment: tilde))
+        let folderPane = "DDDDDDDD-0000-4000-8000-000000000004"
+        try FileManager.default.createDirectory(atPath: root + "/by-pane/" + folderPane, withIntermediateDirectories: true)
+        #expect(!VmuxTeamHook.isTeamPane(environment: Self.env(root, pane: folderPane)))
+        #expect(!VmuxTeamHook.isTeamPane(environment: ["HOME": "/nonexistent-home", "CMUX_STABLE_SURFACE_ID": Self.leadPane]))
+    }
+
     // MARK: Limits and wording
 
     /// DESIGN.md §2's helper protocol, word for word, at the longest names (seat 24, folder

@@ -10,11 +10,13 @@ fails on that drift.
 
 from __future__ import annotations
 
-import glob
 import os
+import sys
+import glob
+import json
 import shutil
 import subprocess
-import sys
+
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -60,14 +62,15 @@ def team_seat_failures(cli: str) -> list[str]:
     With TEAM_SEAT naming a seat and CMUX_TEAM_IDLE_GATE=1 the CLI adds the idle gate to
     Stop, and the wrapper takes that exact document on its fast path. Counter-example
     (TEAM-REVIEW finding 9): TEAM_SEAT alone, as a running team's seats have it, gets
-    the plain document, byte for byte.
+    no gate: the plain document with only prompt suggestions turned off (build-4b).
     """
     plain, seat = inject_settings(cli, ""), inject_settings(cli, "TEAM-CMD", "1")
     failures: list[str] = []
     if "team idle-gate" in plain or "team idle-gate" not in seat:
         failures.append("the idle gate must be in an opted-in seat's document only")
-    if inject_settings(cli, "TEAM-CMD") != plain:
-        failures.append("TEAM_SEAT without CMUX_TEAM_IDLE_GATE=1 changed the document")
+    pane = json.loads(plain) | {"promptSuggestionEnabled": False}
+    if json.loads(inject_settings(cli, "TEAM-CMD")) != pane:
+        failures.append("TEAM_SEAT alone must give the plain document, suggestions off")
     outcome = run_generated_settings_case(
         seat, {"TEAM_SEAT": "TEAM-CMD", "CMUX_TEAM_IDLE_GATE": "1"}
     )

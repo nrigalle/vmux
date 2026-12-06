@@ -1435,14 +1435,28 @@ cmux_claude_sideload_flags_disabled_uncached() {
     return 1
 }
 
+# Whether this launch runs in a pane of a Vmux team: a seat (TEAM_SEAT names one) or a pane
+# with a `by-pane` record of its stable id (the lead after its first open), under
+# VMUX_TEAMS_DIR (a leading ~ is $HOME) else $HOME/.vmux/teams. The same facts read the same
+# way as VmuxTeamHook.isTeamPane in the CLI: the settings both build stay byte-equal. O(1):
+# one stat, and `tr` only for an id with lower-case letters.
+cmux_team_pane() {
+    local stable root upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    [[ "${TEAM_SEAT:-}" =~ ^[$upper][${upper}0123456789-]*$ ]] && return 0
+    stable="${CMUX_STABLE_SURFACE_ID:-}"
+    [[ "$stable" =~ [abcdef] ]] && stable="$(printf '%s' "$stable" | LC_ALL=C /usr/bin/tr '[:lower:]' '[:upper:]')"
+    [[ "$stable" =~ ^[0123456789ABCDEF-]+$ && "$stable" =~ [0123456789ABCDEF] ]] || return 1
+    root="${VMUX_TEAMS_DIR:-$HOME/.vmux/teams}"
+    [[ -f "${root/#\~/$HOME}/by-pane/$stable" ]]
+}
+
 # Vmux team tools: whether this launch gets `cmux team mcp`. CMUX_TEAM_MCP is the app's
 # `team.mcp` setting as it exports it (DESIGN.md default: all): all every session, so any
-# agent can found a team with team_open; team only a pane of a team (TEAM_SEAT with
-# VMUX_TEAM_FOLDER, or a `by-pane` record of its stable id). Unset, off or anything else:
-# never, so a launch from an app without the setting (and without the server) is unchanged.
-# --strict-mcp-config always wins. O(1): one stat.
+# agent can found a team with team_open; team only a pane of a team (cmux_team_pane).
+# Unset, off or anything else: never, so a launch from an app without the setting (and
+# without the server) is unchanged. --strict-mcp-config always wins.
 cmux_team_mcp_wanted() {
-    local mode="${CMUX_TEAM_MCP:-}" arg stable root upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    local mode="${CMUX_TEAM_MCP:-}" arg
     [[ "$mode" == all || "$mode" == team ]] || return 1
     for arg in "$@"; do
         case "$arg" in
@@ -1450,11 +1464,7 @@ cmux_team_mcp_wanted() {
         esac
     done
     [[ "$mode" == team ]] || return 0
-    [[ "${TEAM_SEAT:-}" =~ ^[$upper][${upper}0123456789-]*$ && "${VMUX_TEAM_FOLDER:-}" == /* ]] && return 0
-    stable="$(printf '%s' "${CMUX_STABLE_SURFACE_ID:-}" | LC_ALL=C /usr/bin/tr '[:lower:]' '[:upper:]')"
-    [[ "$stable" =~ ^[0123456789ABCDEF-]+$ ]] || return 1
-    root="${VMUX_TEAMS_DIR:-$HOME/.vmux/teams}"
-    [[ -f "${root/#\~/$HOME}/by-pane/$stable" ]]
+    cmux_team_pane
 }
 
 # Sets CMUX_TEAM_MCP_CONFIG to the team server's --mcp-config JSON (the pinned bundled CLI,
@@ -2206,10 +2216,11 @@ CMUX_CLAUDE_LIFECYCLE_HOOKS
 # Sets cmux_claude_standard_hook_settings_value to the exact bytes the bundled
 # CLI prints for `cmux hooks claude inject-settings`
 # (CLI/CMUXCLI+ClaudeHookSettings.swift: JSONSerialization with sorted keys
-# and unescaped slashes). The text depends on two variables only: a TEAM_SEAT
-# that names a team seat ([A-Z][A-Z0-9-]*, ASCII) together with
-# CMUX_TEAM_IDLE_GATE=1 (the team opted in) puts the team idle gate first in
-# Stop, as the CLI does. Never on the socket or user settings.
+# and unescaped slashes). The text depends on the team only: a TEAM_SEAT that
+# names a team seat ([A-Z][A-Z0-9-]*, ASCII) together with CMUX_TEAM_IDLE_GATE=1
+# (the team opted in) puts the team idle gate first in Stop, and a team pane
+# (cmux_team_pane: a seat, or a stable id with a `by-pane` record) turns prompt
+# suggestions off, as the CLI does. Never on the socket or user settings.
 cmux_claude_build_standard_hook_settings() {
     local queued direct_cli
     # JSON-escaped body of AgentHookSpoolProducer(agent: "claude").command(...)
@@ -2255,7 +2266,10 @@ CMUX_CLAUDE_QUEUED_HOOK_COMMAND
     cmux_claude_standard_hook_settings_value+='"StopFailure":['"$q_prefix$stop$q_suffix"'"},'"$inbox_wait"'],'
     cmux_claude_standard_hook_settings_value+='"SubagentStop":['"$q_prefix$feed$q_suffix"'"}],'
     cmux_claude_standard_hook_settings_value+='"UserPromptSubmit":['"$q_prefix$prompt_submit$q_suffix"'"},{"hooks":[{"command":"'"$direct_cli"' hooks claude inbox-drain 2>/dev/null || echo '"'"'{}'"'"'","timeout":5,"type":"command"}],"matcher":""},'"$team_prompt"']'
-    cmux_claude_standard_hook_settings_value+='},"preferredNotifChannel":"notifications_disabled"}'
+    cmux_claude_standard_hook_settings_value+='},"preferredNotifChannel":"notifications_disabled"'
+    # A team pane starts with Claude's prompt suggestion off, as the CLI's document does.
+    cmux_team_pane && cmux_claude_standard_hook_settings_value+=',"promptSuggestionEnabled":false'
+    cmux_claude_standard_hook_settings_value+='}'
 }
 
 # Fast path for the Node check below. It accepts one exact string: the

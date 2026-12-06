@@ -680,13 +680,26 @@ exec_real_codex_passthrough() {
 }
 
 cmux_codex_computer_use_args=()
+# Whether this launch runs in a pane of a Vmux team: a seat (TEAM_SEAT names one) or a pane
+# with a `by-pane` record of its stable id (the lead after its first open), under
+# VMUX_TEAMS_DIR (a leading ~ is $HOME) else $HOME/.vmux/teams. Same rule as the Claude
+# wrapper's cmux_team_pane and the CLI's VmuxTeamHook.isTeamPane. O(1): one stat.
+cmux_team_pane() {
+    local stable root upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    [[ "${TEAM_SEAT:-}" =~ ^[$upper][${upper}0123456789-]*$ ]] && return 0
+    stable="${CMUX_STABLE_SURFACE_ID:-}"
+    [[ "$stable" =~ [abcdef] ]] && stable="$(printf '%s' "$stable" | LC_ALL=C /usr/bin/tr '[:lower:]' '[:upper:]')"
+    [[ "$stable" =~ ^[0123456789ABCDEF-]+$ && "$stable" =~ [0123456789ABCDEF] ]] || return 1
+    root="${VMUX_TEAMS_DIR:-$HOME/.vmux/teams}"
+    [[ -f "${root/#\~/$HOME}/by-pane/$stable" ]]
+}
+
 # Vmux team tools: whether this launch gets `cmux team mcp` (DESIGN.md §1; the server is
 # unit 6's). Same rule as the Claude wrapper's: CMUX_TEAM_MCP as the app exports its
-# `team.mcp` setting: all | team (a pane of a team: TEAM_SEAT with VMUX_TEAM_FOLDER, or a
-# `by-pane` record); unset, off or anything else attaches nothing. --strict-mcp-config always
-# wins. O(1): one stat.
+# `team.mcp` setting: all | team (cmux_team_pane); unset, off or anything else attaches
+# nothing. --strict-mcp-config always wins.
 cmux_team_mcp_wanted() {
-    local mode="${CMUX_TEAM_MCP:-}" arg stable root upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ
+    local mode="${CMUX_TEAM_MCP:-}" arg
     [[ "$mode" == all || "$mode" == team ]] || return 1
     for arg in "$@"; do
         case "$arg" in
@@ -694,11 +707,7 @@ cmux_team_mcp_wanted() {
         esac
     done
     [[ "$mode" == team ]] || return 0
-    [[ "${TEAM_SEAT:-}" =~ ^[$upper][${upper}0123456789-]*$ && "${VMUX_TEAM_FOLDER:-}" == /* ]] && return 0
-    stable="$(printf '%s' "${CMUX_STABLE_SURFACE_ID:-}" | LC_ALL=C /usr/bin/tr '[:lower:]' '[:upper:]')"
-    [[ "$stable" =~ ^[0123456789ABCDEF-]+$ ]] || return 1
-    root="${VMUX_TEAMS_DIR:-$HOME/.vmux/teams}"
-    [[ -f "${root/#\~/$HOME}/by-pane/$stable" ]]
+    cmux_team_pane
 }
 
 # Fills cmux_codex_team_mcp_args with the `-c mcp_servers.vmux_team.*` overrides (the pinned

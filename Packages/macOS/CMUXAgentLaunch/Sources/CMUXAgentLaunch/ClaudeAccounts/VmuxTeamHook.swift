@@ -148,6 +148,23 @@ public enum VmuxTeamHook {
         return VmuxTeamHookPane(store: store, seat: isLead ? (snapshot.lead?.seat ?? found.seat) : found.seat, role: isLead ? .lead : .helper, parent: parent, snapshot: snapshot)
     }
 
+    /// Whether a Claude session launched with `environment` runs in a team pane: a seat
+    /// (`TEAM_SEAT` names one) or a pane with a `by-pane` record (the lead after its first
+    /// open), looked up under `VMUX_TEAMS_DIR` (a leading `~` is the environment's HOME) else
+    /// `$HOME/.vmux/teams`. Such a session starts with Claude's prompt suggestion off
+    /// (build-4b): its grey predicted prompt reads as a person's draft and held the team's
+    /// wakes. The Claude wrapper's `cmux_team_pane` reads the same facts the same way, so the
+    /// settings both build stay byte-equal. One stat.
+    public static func isTeamPane(environment: [String: String]) -> Bool {
+        if let seat = environment["TEAM_SEAT"], VmuxLedger.isSeatName(seat) { return true }
+        guard let stable = environment["CMUX_STABLE_SURFACE_ID"], let id = VmuxTeamFolder.teamID(stableSurfaceID: stable) else { return false }
+        let home = environment["HOME"] ?? ""
+        var root = environment["VMUX_TEAMS_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? home + "/.vmux/teams"
+        if root.hasPrefix("~") { root = home + root.dropFirst() }
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: root + "/by-pane/" + id, isDirectory: &isFolder) && !isFolder.boolValue
+    }
+
     /// The lead a named team's file configures (`VMUX_TEAM_CONFIG`, else `team.toml` in its
     /// folder), nil when none.
     static func configuredLead(folder: String, environment: [String: String]) -> String? {

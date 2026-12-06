@@ -116,10 +116,15 @@ extension CMUXCLI {
             ),
         ]
 
-        let settings: [String: Any] = [
+        var settings: [String: Any] = [
             "preferredNotifChannel": "notifications_disabled",
             "hooks": hooks,
         ]
+        // A team pane (a seat, or the lead found by its `by-pane` record) starts with Claude's
+        // prompt suggestion off: its grey predicted prompt reads as a person's draft and held
+        // the team's wakes (VMUX-LEAD, 6 Dec 2026). The wrapper's copy adds the same key on the
+        // same test (cmux_team_pane).
+        if VmuxTeamHook.isTeamPane(environment: environment) { settings["promptSuggestionEnabled"] = false }
         let data = try JSONSerialization.data(
             withJSONObject: settings,
             options: [.sortedKeys, .withoutEscapingSlashes]

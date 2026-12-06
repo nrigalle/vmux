@@ -144,8 +144,14 @@ def spool_producer_command(agent: str, subcommand: str, fallback: str) -> str:
     )
 
 
-def generated_claude_hook_settings(*, team_seat: bool = False) -> str:
-    """Build the CLI's inject-settings document; a team seat's has the idle gate."""
+def generated_claude_hook_settings(
+    *, team_seat: bool = False, team_pane: bool | None = None
+) -> str:
+    """Build the CLI's inject-settings document.
+
+    An opted-in team seat's has the idle gate; a team pane's (any seat, or the lead by
+    its pane record; by default the same as team_seat) turns prompt suggestions off.
+    """
     direct_cli = '"${CMUX_CLAUDE_HOOK_CMUX_BIN:-cmux}"'
 
     def direct(
@@ -208,11 +214,13 @@ def generated_claude_hook_settings(*, team_seat: bool = False) -> str:
     }
     if team_seat:
         hooks["Stop"].insert(0, direct(f"{direct_cli} team idle-gate", 5))
-    return json.dumps(
-        {"preferredNotifChannel": "notifications_disabled", "hooks": hooks},
-        separators=(",", ":"),
-        sort_keys=True,
-    )
+    document: dict[str, object] = {
+        "preferredNotifChannel": "notifications_disabled",
+        "hooks": hooks,
+    }
+    if team_seat if team_pane is None else team_pane:
+        document["promptSuggestionEnabled"] = False
+    return json.dumps(document, separators=(",", ":"), sort_keys=True)
 
 
 # Fixtures exit at once while this is set, so priming runs none of their logic.
@@ -1117,7 +1125,7 @@ def test_team_seat_generated_settings_skip_node_validation(failures: list[str]) 
 
     TEAM_SEAT must name a seat and CMUX_TEAM_IDLE_GATE be 1. Counter-example
     (TEAM-REVIEW finding 9): TEAM_SEAT alone, as a running team's seats have it,
-    keeps the plain document, so no gate appears in that team.
+    gets no gate in that team; only prompt suggestions turn off (build-4b).
     """
     team = generated_claude_hook_settings(team_seat=True)
     cases = (
@@ -1143,10 +1151,14 @@ def test_team_seat_generated_settings_skip_node_validation(failures: list[str]) 
         plain, extra_env={"TEAM_SEAT": "TEAM-CMD", "CMUX_TEAM_IDLE_GATE": "1"}
     )
     expect(validations == 1, "an opted-in seat took the plain document", failures)
-    _code, _argv, _stderr, _text, validations = run_generated_settings_case(
-        plain, extra_env={"TEAM_SEAT": "TEAM-CMD"}
-    )
-    expect(validations == 0, "a seat not opted in lost the plain document", failures)
+    # A seat not opted in gets no idle gate, but as a team pane its document turns
+    # prompt suggestions off (build-4b): the plain document is not its standard one.
+    seat = {"TEAM_SEAT": "TEAM-CMD"}
+    *_, validations = run_generated_settings_case(plain, seat)
+    expect(validations == 1, "a seat took the plain document as standard", failures)
+    pane = generated_claude_hook_settings(team_pane=True)
+    *_, validations = run_generated_settings_case(pane, seat)
+    expect(validations == 0, "a seat not opted in lost its team document", failures)
 
 
 def test_nonstandard_generated_settings_still_validated_by_node(failures: list[str]) -> None:

@@ -3,7 +3,8 @@
 
 Red tests of the unit, CPU only (process launches and string work, nothing for a GPU):
 - parity: the CLI's `hooks claude inject-settings` bytes equal the Claude wrapper's
-  copy, plain and for an idle-gated seat, and both carry the three team hook entries;
+  copy in and out of team panes, both carry the three team hook entries, and a team
+  pane (seat or lead) starts with Claude's prompt suggestion off (build-4b);
 - a pane in no team gets `{}` (nothing at PreCompact) within 50 ms p95 over 200 runs
   of the exact settings command, through /bin/sh as Claude runs it;
 - in a team pane the CLI gives the lead its plan line, its plan and board after
@@ -52,11 +53,13 @@ CLAUDE_ATTACH = [
     "cmux_claude_sideload_flags_disabled",
     "cmux_claude_sideload_flags_disabled_uncached",
     "cmux_computer_use_json_escape",
+    "cmux_team_pane",
     "cmux_team_mcp_wanted",
     "cmux_claude_team_mcp_config",
 ]
 CODEX_ATTACH = [
     "cmux_computer_use_json_escape",
+    "cmux_team_pane",
     "cmux_team_mcp_wanted",
     "cmux_codex_read_team_mcp_args",
 ]
@@ -102,22 +105,46 @@ def team_entry_failures(label: str, document: str) -> list[str]:
     return failures
 
 
-def parity_failures(cli: str, home: Path) -> list[str]:
-    """Check the CLI document equals the wrapper's copy and carries the team hooks."""
+def settings_cases(root: Path) -> list[tuple[str, dict[str, str], bool]]:
+    """Return (label, environment additions, team pane?) cases of the settings.
+
+    A team pane (a seat, or the lead found by its `by-pane` record) starts with
+    Claude's prompt suggestion off (build-4b): its grey predicted prompt reads as a
+    draft and held the lead's wakes. Counter-examples: no team, a pane of no team, a
+    lower-case seat.
+    """
+    store = {"VMUX_TEAMS_DIR": str(root)}
+    gated = {"TEAM_SEAT": "TEAM-CMD", "CMUX_TEAM_IDLE_GATE": "1"}
+    return [
+        ("plain", {}, False),
+        ("idle-gated seat", gated, True),
+        ("seat", {"TEAM_SEAT": "HELPER-1"}, True),
+        ("lower-case seat", {"TEAM_SEAT": "helper-1"}, False),
+        ("lead by its record", store | {"CMUX_STABLE_SURFACE_ID": LEAD.lower()}, True),
+        ("pane of no team", store | {"CMUX_STABLE_SURFACE_ID": STRANGER}, False),
+    ]
+
+
+def parity_failures(cli: str, home: Path, root: Path) -> list[str]:
+    """Check the CLI document equals the wrapper's copy, for team panes and others."""
     failures: list[str] = []
-    names = ["cmux_claude_build_standard_hook_settings"]
+    names = ["cmux_team_pane", "cmux_claude_build_standard_hook_settings"]
     script = wrapper_functions(CLAUDE_WRAPPER, names)
     script += "cmux_claude_build_standard_hook_settings\n"
     script += 'printf %s "$cmux_claude_standard_hook_settings_value"\n'
-    seat = {"TEAM_SEAT": "TEAM-CMD", "CMUX_TEAM_IDLE_GATE": "1"}
-    for label, extra in (("plain", {}), ("idle-gated seat", seat)):
+    for label, extra, team in settings_cases(root):
         env = base_env(home) | {"CMUX_CLI_SENTRY_DISABLED": "1"} | extra
         printed = run([cli, "hooks", "claude", "inject-settings"], env)
         copied = run(["/bin/bash", "-c", script], env)
         if printed != copied or not printed:
             failures.append(f"{label}: CLI {len(printed)} bytes, wrapper {len(copied)}")
-        else:
-            failures += team_entry_failures(label, printed)
+            continue
+        failures += team_entry_failures(label, printed)
+        document: dict[str, object] = json.loads(printed)
+        want = {"promptSuggestionEnabled": False} if team else {}
+        got = {k: v for k, v in document.items() if k == "promptSuggestionEnabled"}
+        if got != want:
+            failures.append(f"{label}: prompt suggestion {got}, want {want}")
     return failures
 
 
@@ -320,7 +347,7 @@ def main() -> int:
         fsck = [cli, "team", "fsck", "--folder", str(folder)]
         run(fsck, hook_env | {"VMUX_TEAMS_DIR": str(root)})
         no_team = {"VMUX_TEAMS_DIR": str(empty), "CMUX_STABLE_SURFACE_ID": STRANGER}
-        failures = parity_failures(cli, home)
+        failures = parity_failures(cli, home, root)
         failures += speed_failures(hook_env | no_team, report)
         failures += team_failures(hook_env | {"VMUX_TEAMS_DIR": str(root)}, report)
         failures += attach_failures(cli, home, root)
