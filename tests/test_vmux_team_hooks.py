@@ -172,7 +172,7 @@ def speed_failures(env: dict[str, str], report: list[str]) -> list[str]:
 
 
 def write_team(root: Path) -> Path:
-    """Write a store team as unit 1 leaves it, with no snapshot (a hook catches up).
+    """Write a store team's logs, plan and pane records (fsck then adds the snapshot).
 
     Lead LEAD, helper HELPER-1 (automatic unit helper-1, staged), a 3-step plan.
     """
@@ -313,8 +313,12 @@ def main() -> int:
         empty = Path(scratch, "none")
         for folder in (home, root, empty):
             folder.mkdir()
-        write_team(root)
+        folder = write_team(root)
         hook_env = base_env(home) | {"CMUX_CLAUDE_HOOK_CMUX_BIN": cli}
+        # The snapshot a real store keeps (unit 1 writes it at each append): the budget
+        # is "50 ms p95 from snapshot.json"; without it each hook replays both logs.
+        fsck = [cli, "team", "fsck", "--folder", str(folder)]
+        run(fsck, hook_env | {"VMUX_TEAMS_DIR": str(root)})
         no_team = {"VMUX_TEAMS_DIR": str(empty), "CMUX_STABLE_SURFACE_ID": STRANGER}
         failures = parity_failures(cli, home)
         failures += speed_failures(hook_env | no_team, report)
