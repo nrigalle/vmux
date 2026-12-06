@@ -36,7 +36,7 @@ from test_claude_wrapper_account_switch import (
     base_env,
     log_lines,
     read_text,
-    REAL_LIMIT,
+    real_limit,
     build_harness,
     make_executable,
     write_session_record,
@@ -183,7 +183,7 @@ def scenario_idle_socket(checks: Checks) -> None:
         app = StrictAppSocket(path=harness.tmp / "app.sock")
         app.start()
         failed = subprocess.Popen(["/bin/sleep", "60"])
-        path = write_live_session(harness, failed.pid, [REAL_LIMIT])
+        path = write_live_session(harness, failed.pid, [real_limit()])
         words = ["move", "--session", SESSION, "--transcript", str(path)]
         words += ["--workspace", "SOME-OTHER-WORKSPACE", "--surface", "P"]
         cli(watcher_env(harness, app.path), words, harness.tmp)
@@ -205,7 +205,7 @@ def scenario_buried_limit(checks: Checks) -> None:
         app.start()
         failed = subprocess.Popen(["/bin/sleep", "60"])
         after = [json.dumps(line) for line in AFTER_LIMIT]
-        transcript = [REAL_LIMIT, *after]
+        transcript = [real_limit(), *after]
         old_filter = any('"status": "rejected"' in line for line in transcript[-6:])
         checks.expect(not old_filter, "buried: the 6-line filter should miss it")
         write_live_session(harness, failed.pid, transcript)
@@ -230,7 +230,7 @@ def scenario_refused_respawn(checks: Checks) -> None:
         app = StrictAppSocket(path=harness.tmp / "app.sock", refusals=2)
         app.start()
         failed = subprocess.Popen(["/bin/sleep", "120"])
-        write_live_session(harness, failed.pid, [REAL_LIMIT])
+        write_live_session(harness, failed.pid, [real_limit()])
         env = watcher_env(harness, app.path)
         for scan in range(4):
             cli(env, ["watch", "--once"], harness.tmp)
