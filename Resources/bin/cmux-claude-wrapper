@@ -1903,10 +1903,23 @@ export CMUX_CLAUDE_HOOK_CMUX_BIN="$cmux_claude_hook_cmux_bin"
 # nothing (switch off, no slot folders, all out, an older CLI); nothing keeps today's login.
 # A launch that already chose one (a restore, a move) keeps it and is only counted. The
 # answer is checked before use, so any other output changes nothing.
+# The launch's `--model` goes with the ask, so a Fable launch lands where Fable is left; a
+# second line `model=<id>` means no account has Fable left, and the launch runs that model
+# instead (the owner's rule, 6 Dec 2026; applied by cmux_claude_apply_model_override).
+cmux_claude_model_override=""
 cmux_claude_select_account() {
-    local session="$1" choice root
+    local session="$1" model="$2" answer choice line="" root
     [[ "$CMUX_CLAUDE_HOOK_CMUX_BIN" == /* && -x "$CMUX_CLAUDE_HOOK_CMUX_BIN" ]] || return 0
-    choice="$("$CMUX_CLAUDE_HOOK_CMUX_BIN" claude-account pick --session "$session" --claude "$REAL_CLAUDE" 2>/dev/null </dev/null | head -n 1)"
+    if [[ -n "$model" ]]; then
+        answer="$("$CMUX_CLAUDE_HOOK_CMUX_BIN" claude-account pick --session "$session" --claude "$REAL_CLAUDE" --model "$model" 2>/dev/null </dev/null | head -n 2)"
+    else
+        answer="$("$CMUX_CLAUDE_HOOK_CMUX_BIN" claude-account pick --session "$session" --claude "$REAL_CLAUDE" 2>/dev/null </dev/null | head -n 2)"
+    fi
+    choice="${answer%%$'\n'*}"
+    [[ "$answer" == *$'\n'* ]] && line="${answer#*$'\n'}"
+    if [[ "$line" =~ ^model=(claude-[A-Za-z0-9._-]+(\[[a-z0-9]+\])?)$ ]]; then
+        cmux_claude_model_override="${BASH_REMATCH[1]}"
+    fi
     root="${VMUX_CLAUDE_ACCOUNTS_DIR:-$HOME/.vmux/claude-accounts}"
     if [[ "$choice" == "default" ]]; then
         unset CLAUDE_SECURESTORAGE_CONFIG_DIR
@@ -1921,7 +1934,54 @@ cmux_claude_new_session_id=""
 if [[ "$SKIP_SESSION_ID" != true ]]; then
     cmux_claude_new_session_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 fi
-cmux_claude_select_account "${cmux_claude_resume_sid:-$cmux_claude_new_session_id}"
+# The launch's `--model` value (`--model X`, `--model=X`, `-m X`), empty when none; options
+# after `--` are prompt text, never read.
+cmux_claude_launch_model() {
+    local arg take=false
+    for arg in "$@"; do
+        if [[ "$take" == true ]]; then
+            printf '%s' "$arg"
+            return 0
+        fi
+        case "$arg" in
+            --) return 0 ;;
+            --model|-m) take=true ;;
+            --model=*) printf '%s' "${arg#--model=}"; return 0 ;;
+        esac
+    done
+}
+cmux_claude_select_account "${cmux_claude_resume_sid:-$cmux_claude_new_session_id}" "$(cmux_claude_launch_model "$@")"
+# Rewrites the launch's `--model` values to the override (or puts `--model <id>` first when
+# there is none); arguments after `--` stay as they are. Prints the new argv NUL-separated.
+cmux_claude_apply_model_override() {
+    local arg take=false replaced=false after=false
+    local -a out=()
+    for arg in "$@"; do
+        if [[ "$after" == true ]]; then
+            out+=("$arg")
+        elif [[ "$take" == true ]]; then
+            out+=("$cmux_claude_model_override")
+            take=false
+        else
+            case "$arg" in
+                --) out+=("$arg"); after=true ;;
+                --model|-m) out+=("$arg"); take=true; replaced=true ;;
+                --model=*) out+=("--model=$cmux_claude_model_override"); replaced=true ;;
+                *) out+=("$arg") ;;
+            esac
+        fi
+    done
+    [[ "$replaced" == true ]] || out=(--model "$cmux_claude_model_override" ${out[@]+"${out[@]}"})
+    printf '%s\0' ${out[@]+"${out[@]}"}
+}
+if [[ -n "$cmux_claude_model_override" ]]; then
+    cmux_claude_new_args=()
+    while IFS= read -r -d '' cmux_claude_arg; do
+        cmux_claude_new_args+=("$cmux_claude_arg")
+    done < <(cmux_claude_apply_model_override "$@")
+    set -- ${cmux_claude_new_args[@]+"${cmux_claude_new_args[@]}"}
+    unset cmux_claude_new_args cmux_claude_arg
+fi
 
 # Vmux teams (install A, item 6): a launch in the workspace of a started team names the team
 # in BRAIN_SESSION_LABELS, so the brain knows the session's context. `cmux team label` prints

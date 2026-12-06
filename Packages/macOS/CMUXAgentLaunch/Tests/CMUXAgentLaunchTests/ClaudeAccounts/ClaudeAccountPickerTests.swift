@@ -29,11 +29,13 @@ struct ClaudeAccountPickerTests {
         #expect(ClaudeAccountPicker().pick(from: pool, state: state, now: Self.now)?.id == "B")
     }
 
-    @Test("Below comfortable headroom everywhere: the largest headroom wins")
-    func largestHeadroomFallback() {
+    @Test("Owner's rule (6 Dec 2026): low headroom everywhere, the soonest reset with room still wins")
+    func soonestResetWinsAtLowHeadroom() {
+        // Before the rule the largest headroom won here (B), saturating the account that
+        // resets in five days while A's last 10 % expired unused the next day.
         let pool = ["A", "B"].map(Self.account)
         let state = Self.state(["A": (0.90, 1 * Self.day), "B": (0.88, 5 * Self.day)])
-        #expect(ClaudeAccountPicker().pick(from: pool, state: state, now: Self.now)?.id == "B")
+        #expect(ClaudeAccountPicker().pick(from: pool, state: state, now: Self.now)?.id == "A")
     }
 
     @Test("A full 5-hour window blocks an account whose week is nearly empty")
@@ -92,19 +94,24 @@ struct ClaudeAccountPickerTests {
         let pool = ["B", "C"].map(Self.account)
         var state = Self.state(["B": (0.70, 1 * Self.day), "C": (0.20, 5 * Self.day)])
         return (0..<4).compactMap { index in
-            engine.placeLaunch(session: "s\(index)", pool: pool, state: &state, now: Self.now).0?.id
+            engine.placeLaunch(session: "s\(index)", pool: pool, state: &state, now: Self.now).0?.account.id
         }
     }
 
-    @Test("Amendment C known answer: four failures at once go B, B, C, C")
-    func placementEstimate() {
-        #expect(Self.fourPlacements(placementCost: 0.10) == ["B", "B", "C", "C"])
+    @Test("Owner's rule replaces amendment C's spread: four launches at once all fill B, which resets first with 30 % left")
+    func placementsFillSoonestReset() {
+        // Amendment C sent these B, B, C, C: B's remaining 30 % then expired unused while C,
+        // resetting in five days, was drained (the owner's second annoying case).
+        #expect(Self.fourPlacements(placementCost: 0.10) == ["B", "B", "B", "B"])
     }
 
-    @Test("Negative control: ignoring placements sends all four to B, which the check rejects")
-    func ignoringPlacementsFails() {
-        let wrong = Self.fourPlacements(placementCost: 0)
-        #expect(wrong == ["B", "B", "B", "B"])
-        #expect(wrong != ["B", "B", "C", "C"])
+    @Test("The placement estimate no longer changes the order, only the drain's headroom")
+    func placementCostOutOfOrder() {
+        #expect(Self.fourPlacements(placementCost: 0) == Self.fourPlacements(placementCost: 0.10))
+        var state = Self.state(["B": (0.70, 1 * Self.day)])
+        state.slots["B"]?.placedSinceRead = 2
+        let slot = state.slots["B"] ?? ClaudeAccountSlotState()
+        #expect(abs(ClaudeAccountPicker().headroom(slot, now: Self.now) - 0.10) < 1e-9)
+        #expect(abs(ClaudeAccountPicker().room(slot, now: Self.now) - 0.30) < 1e-9)
     }
 }

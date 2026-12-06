@@ -71,6 +71,14 @@ public struct ClaudeAccountService: Sendable {
     /// is counted once (amendment C), unless that account is out and another is usable: then
     /// it is moved before its first turn.
     public func accountForLaunch(session: String?, environment: [String: String]) -> ClaudeAccount? {
+        launchChoice(session: session, environment: environment)?.account
+    }
+
+    /// ``accountForLaunch(session:environment:)`` for a launch of model family `model`
+    /// (`fable`; nil when unknown), by the owner's rule: a kept account that cannot take that
+    /// model is replaced by the rule's choice, and a Fable launch with no Fable left anywhere
+    /// gets ``ClaudeAccountChoice/fallsBackToOpus`` (the wrapper then launches Opus).
+    public func launchChoice(session: String?, environment: [String: String], model: String? = nil) -> ClaudeAccountChoice? {
         let pool = store.pool()
         guard !pool.isEmpty, !ClaudeAccountStore.isOtherLogin(environment) else { return nil }
         let preset = environment[ClaudeAccountStore.slotVariable].map { !$0.isEmpty } == true
@@ -78,16 +86,18 @@ public struct ClaudeAccountService: Sendable {
         let presetAccount = preset ? store.account(in: environment, pool: pool) : nil
         if preset, presetAccount == nil { return nil }
         let now = clock()
-        let result = try? store.withState(wait: launchLockWait) { state -> (ClaudeAccount?, [ClaudeAccountEvent]) in
+        let result = try? store.withState(wait: launchLockWait) { state -> (ClaudeAccountChoice?, [ClaudeAccountEvent]) in
             if let kept = presetAccount {
+                // The launcher chose this account: it stays while it can take this model.
                 let slot = state.slots[kept.id] ?? ClaudeAccountSlotState()
-                let other = engine.picker.isEligible(slot, now: now) ? nil : engine.picker.pick(from: pool, state: state, now: now)
-                let account = other ?? kept
-                engine.note(session: session, on: account, state: &state)
+                let other = engine.picker.isEligible(slot, now: now, model: model) ? nil : engine.picker.choose(from: pool, state: state, now: now, model: model)
+                let choice = other ?? ClaudeAccountChoice(account: kept, fallsBackToOpus: false)
+                engine.note(session: session, on: choice.account, state: &state)
                 let kind = other == nil ? "launch-keep" : "launch-repick"
-                return (account, [ClaudeAccountEvent(kind, [("session", session ?? "-"), ("slot", account.id)] + (other == nil ? [] : [("was", kept.id)]))])
+                let switched = choice.fallsBackToOpus ? [("model", ClaudeAccountPicker.opusModel)] : []
+                return (choice, [ClaudeAccountEvent(kind, [("session", session ?? "-"), ("slot", choice.account.id)] + (other == nil ? [] : [("was", kept.id)]) + switched)])
             }
-            return engine.placeLaunch(session: session, pool: pool, state: &state, now: now)
+            return engine.placeLaunch(session: session, pool: pool, state: &state, now: now, model: model)
         }
         guard let result else {
             store.log([ClaudeAccountEvent("launch-none", [("session", session ?? "-"), ("reason", "state lock busy")])])
@@ -95,6 +105,21 @@ public struct ClaudeAccountService: Sendable {
         }
         store.log(result.1)
         return result.0
+    }
+
+    /// The model family of a launch's `--model` value: `claude-fable-5-2` and `fable[1m]` give
+    /// `fable`, `opus` gives `opus`; nil for none or a value that names no family.
+    public static func launchFamily(_ model: String?) -> String? {
+        guard let model = model?.lowercased(), !model.isEmpty else { return nil }
+        if model.hasPrefix("claude-") { return ClaudeTranscriptEvidence.family(of: model) }
+        let word = model.prefix { $0.isLetter }
+        return word.isEmpty ? nil : String(word)
+    }
+
+    /// The model a decided move switches its session to (the owner's rule 2: Fable gone
+    /// everywhere, so Opus), or nil to keep the session's model.
+    public func movedModel(recordID: String) -> String? {
+        store.peekState().decisions[recordID]?.model
     }
 
     /// Whether some account's reading is stale (the CLI then starts a detached refresh).
@@ -175,7 +200,7 @@ public struct ClaudeAccountService: Sendable {
             if case .other = failure { return (.ignored("not a usage limit"), events) }
             // Item 3(b): no probe is needed, the limit record itself says the account is not
             // wholly out; the cached state says whether it still has room.
-            if let inPlaceModel, let (_, switched) = engine.decideInPlace(failure, session: session, on: from, failedFamily: model, targetModel: inPlaceModel, state: &state, now: now) {
+            if let inPlaceModel, let (_, switched) = engine.decideInPlace(failure, session: session, on: from, failedFamily: model, targetModel: inPlaceModel, pool: pool, state: &state, now: now) {
                 events += switched
                 return (.switchModel(recordID: failure.recordID, account: from, model: inPlaceModel), events)
             }

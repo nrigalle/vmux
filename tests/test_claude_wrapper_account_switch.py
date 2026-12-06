@@ -356,14 +356,15 @@ def scenario_pick(checks: Checks) -> None:
         began = time.monotonic()
         run_wrapper(harness, env, ["--model", "opus"])
         check_first_pick(checks, harness, began)
-        # Four more launches inside 10 minutes use the readings, never probe again, and
-        # amendment C sends the fourth to slot 3 (the default: 41 % less 10 % each).
+        # Four more launches inside 10 minutes use the readings, never probe again, and all
+        # fill the default login, which resets before slot 3 and still has 41 % (the owner's
+        # rule, 6 Dec 2026; amendment C's spread sent the fourth to slot 3).
         targets = []
         for _ in range(4):
             run_wrapper(harness, env, [])
             targets.append(chosen(read_env(harness.env_log))[0])
         checks.expect(len(probes(harness)) == len(PROBES), "pick: readings reused")
-        wanted = ["default", "default", "default", "3"]
+        wanted = ["default", "default", "default", "default"]
         checks.expect(targets == wanted, f"pick: C order {targets}, want {wanted}")
         # A launch that already chose a usable slot keeps it.
         run_wrapper(harness, {**env, SLOT_VAR: str(harness.accounts / "3")}, [])

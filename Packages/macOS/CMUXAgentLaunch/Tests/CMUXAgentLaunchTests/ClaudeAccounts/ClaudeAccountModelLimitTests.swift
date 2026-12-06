@@ -51,7 +51,7 @@ struct ClaudeAccountModelLimitTests {
         #expect(accounts.log.contains { $0.contains("mark-out session=5b736c13 slot=default model=fable reason=seven_day_overage_included") })
     }
 
-    @Test("14 Nov 06:04: a parked Fable session is never woken onto an account where only Fable is out")
+    @Test("14 Nov 06:04: a Fable session never runs Fable where Fable is out; with none left it runs Opus there")
     func wakeRespectsModelLimit() {
         let engine = ClaudeAccountEngine()
         let pool = [ClaudeAccount(id: "3", directory: "/s/3"), ClaudeAccount(id: "4", directory: "/s/4")]
@@ -61,29 +61,27 @@ struct ClaudeAccountModelLimitTests {
         var three = ClaudeAccountSlotState(outUntil: Self.now + 4 * 86_400)
         three.outSince = Self.now
         var state = ClaudeAccountState(slots: ["3": three, "4": four])
-        // The Fable limit on account 4, every other account out: the session parks and the
-        // wake waits for the Fable reset, not for "now".
+        // The Fable limit on account 4, every other account out. Before the owner's rule
+        // (6 Dec 2026) the session parked until the Fable reset; now no account has Fable left,
+        // so it runs Opus on account 4, never Fable there (rule 2).
         let failure = ClaudeTurnFailure.usageLimit(recordID: "r-fable", resetsAt: fableReset, limitType: "seven_day_overage_included", at: Self.now)
         let parking = ClaudeParkedSession(session: "F", from: "4", workspaceID: "w", surfaceID: "p", command: "c", at: Self.now)
-        let (decision, _, _) = engine.decide(failure, session: "F", from: pool[1], pool: pool, parking: parking, state: &state, now: Self.now, model: "fable")
-        #expect(decision.outcome == .parked)
-        #expect(state.parked.map(\.model) == ["fable"])
-        #expect(state.wakeAt == fableReset + engine.wakeDelay)
-        // A wake forced early finds no account for Fable: the session stays parked. An Opus
-        // session parked beside it goes to account 4, which is out for Fable only.
-        state.parked.append(ClaudeParkedSession(session: "O", from: "3", workspaceID: "w", surfaceID: "q", command: "c", at: Self.now, model: "opus"))
-        let (woken, events) = engine.wake(pool: pool, state: &state, now: Self.now + 600)
-        #expect(woken.map(\.session.session) == ["O"] && woken.map(\.target.id) == ["4"])
-        #expect(state.parked.map(\.session) == ["F"])
-        #expect(events.contains { $0.kind == "wake" && $0.fields.contains { $0 == ("result", "still out") } })
-        // After the Fable reset it wakes, on account 4.
+        let (decision, target, _) = engine.decide(failure, session: "F", from: pool[1], pool: pool, parking: parking, state: &state, now: Self.now, model: "fable")
+        #expect(decision.outcome == .moved && target?.id == "4" && decision.model == ClaudeAccountPicker.opusModel)
+        #expect(state.parked.isEmpty)
+        // A Fable session parked by an older tool (no model: it takes the family of the
+        // model-only limit on its account) wakes on account 4 too, on Opus; an Opus one plainly.
+        state.parked = [
+            ClaudeParkedSession(session: "old", from: "4", workspaceID: "w", surfaceID: "p", command: "c", at: Self.now),
+            ClaudeParkedSession(session: "O", from: "3", workspaceID: "w", surfaceID: "q", command: "c", at: Self.now, model: "opus"),
+        ]
+        let (woken, _) = engine.wake(pool: pool, state: &state, now: Self.now + 600)
+        #expect(woken.map(\.session.session) == ["old", "O"] && woken.map(\.target.id) == ["4", "4"])
+        #expect(woken.map { $0.session.wokenOnOpus == true } == [true, false] && state.parked.isEmpty)
+        // After the Fable reset a Fable session wakes on account 4 on Fable.
+        state.parked = [ClaudeParkedSession(session: "F2", from: "4", workspaceID: "w", surfaceID: "p", command: "c", at: Self.now, model: "fable")]
         let later = engine.wake(pool: pool, state: &state, now: fableReset + 60).0
-        #expect(later.map(\.target.id) == ["4"] && state.parked.isEmpty)
-        // An entry parked by an older tool carries no model: it takes the family of the
-        // model-only limit on the account it came from, and stays parked too.
-        state.parked = [ClaudeParkedSession(session: "old", from: "4", workspaceID: "w", surfaceID: "p", command: "c", at: Self.now)]
-        #expect(engine.wake(pool: pool, state: &state, now: Self.now + 600).0.isEmpty)
-        #expect(state.parked.map(\.session) == ["old"])
+        #expect(later.map(\.target.id) == ["4"] && later.first?.session.wokenOnOpus == nil && state.parked.isEmpty)
     }
 
     @Test("14 Nov 17:37: a session with no reply yet hits the Fable limit; only Fable is marked out")

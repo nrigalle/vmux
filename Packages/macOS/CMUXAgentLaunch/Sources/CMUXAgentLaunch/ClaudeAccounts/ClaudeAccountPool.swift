@@ -94,9 +94,14 @@ public struct ClaudeAccountDecision: Codable, Equatable, Sendable {
     /// 3(b)): the model it is switched to. The outcome is then `moved` with `to == from`, so a
     /// tool built before 16 Nov reads a move like any other and never decides it again once done.
     public var inPlaceModel: String?
+    /// Set when a move to another account also changes the session's model (the owner's rule,
+    /// 6 Dec 2026: a Fable session moves to Opus once no account has Fable left): the model
+    /// the respawn runs on. Nil keeps the session's model; nil in older state files.
+    public var model: String?
 
     /// Creates a decision from explicit values.
-    public init(outcome: Outcome, session: String, from: String, to: String?, at: Double, done: Bool = false, acknowledged: Bool = false, attempts: Int? = nil, inPlaceModel: String? = nil) {
+    public init(outcome: Outcome, session: String, from: String, to: String?, at: Double, done: Bool = false, acknowledged: Bool = false, attempts: Int? = nil, inPlaceModel: String? = nil, model: String? = nil) {
+        self.model = model
         self.attempts = attempts
         self.inPlaceModel = inPlaceModel
         self.outcome = outcome
@@ -121,10 +126,17 @@ public struct ClaudeParkedSession: Codable, Equatable, Sendable {
     /// The session's model family (`fable`), so the wake avoids an account where only that
     /// model is out; nil when unknown or in older state files.
     public var model: String?
+    /// The same resume on ``ClaudeAccountPicker/opusModel``, for a wake that finds no account
+    /// with the session's model left (the owner's rule 2); nil in older state files.
+    public var opusCommand: String?
+    /// Set by ``ClaudeAccountEngine/wake(pool:state:now:)`` on a returned entry that must start
+    /// on Opus: the waker then runs ``opusCommand``. Never stored.
+    public var wokenOnOpus: Bool?
 
     /// Creates a parked entry from explicit values.
-    public init(session: String, from: String, workspaceID: String?, surfaceID: String?, command: String?, at: Double, model: String? = nil) {
+    public init(session: String, from: String, workspaceID: String?, surfaceID: String?, command: String?, at: Double, model: String? = nil, opusCommand: String? = nil) {
         self.model = model
+        self.opusCommand = opusCommand
         self.session = session
         self.from = from
         self.workspaceID = workspaceID
@@ -195,13 +207,43 @@ public struct ClaudeAccountEvent: Equatable, Sendable {
     }
 }
 
+/// One answer of ``ClaudeAccountPicker/choose(from:state:now:excluding:model:)``: the account,
+/// and whether a Fable session must run Opus there because no account has Fable left.
+public struct ClaudeAccountChoice: Equatable, Sendable {
+    public var account: ClaudeAccount
+    /// True when the session asked for Fable and runs ``ClaudeAccountPicker/opusModel`` instead.
+    public var fallsBackToOpus: Bool
+
+    /// Creates a choice from explicit values.
+    public init(account: ClaudeAccount, fallsBackToOpus: Bool) {
+        self.account = account
+        self.fallsBackToOpus = fallsBackToOpus
+    }
+}
+
 /// Chooses an account from cached readings. Thresholds are fractions of a window.
+///
+/// The owner's rule (6 Dec 2026), the one order every placement uses (launch, move, wake):
+/// 1. A Fable session goes to an account that still has Fable (no Fable mark).
+/// 2. When no account has Fable left, it runs Opus (``choose(from:state:now:excluding:model:)``).
+/// 3. Any session goes to the account whose 7-day window resets soonest and still has room:
+///    the accounts that reset soonest are filled first, so no token expires unused while an
+///    account that resets in days is drained. More room, then pool order, break ties; an
+///    account with no known reset comes after every known one.
+/// Pure: same state and clock, same answer (``scripts/account_pick.py`` of the Vmux team
+/// implements the same order and is tested on the same case table).
 public struct ClaudeAccountPicker: Sendable {
-    /// A window at or above this is treated as full.
+    /// The model family that falls back to Opus when no account has it left.
+    public static let fableFamily = "fable"
+    /// The model a Fable session runs when no account has Fable left.
+    public static let opusModel = "claude-opus-5-5"
+    /// The family of ``opusModel``: the fallback avoids accounts where Opus alone is out.
+    public static let opusFamily = "opus"
+    /// A window at or above this is treated as full (no room).
     public var nearlyFull = 0.95
-    /// Headroom above which the soonest 7-day reset wins (its unused tokens expire first).
-    public var comfortable = 0.15
-    /// Headroom one placed session is assumed to use until the next reading (amendment C).
+    /// Headroom one placed session is assumed to use until the next reading (amendment C);
+    /// used by the drain only, never by the pick order (it hid an account resetting tomorrow
+    /// with 30 % left behind one resetting in six days).
     public var placementCost = 0.10
     /// Headroom given to an account with no reading yet.
     public var unknownHeadroom = 0.15
@@ -225,24 +267,37 @@ public struct ClaudeAccountPicker: Sendable {
     }
 
     /// Tokens left as a fraction: the tightest live window, less the sessions placed since.
+    /// The drain's measure (amendment C); the pick uses ``room(_:now:)``.
     public func headroom(_ slot: ClaudeAccountSlotState, now: Double) -> Double {
-        let windows = liveWindows(slot, now: now)
-        let left = windows.isEmpty ? unknownHeadroom : 1 - (windows.map(\.utilization).max() ?? 0)
-        return left - placementCost * Double(slot.placedSinceRead)
+        room(slot, now: now) - placementCost * Double(slot.placedSinceRead)
     }
 
-    /// The account to use, or nil when none is eligible. Among accounts with comfortable
-    /// headroom the one whose 7-day window resets first wins; otherwise the largest headroom.
-    /// Ties keep pool order.
+    /// Tokens left as a fraction of the tightest live window; ``unknownHeadroom`` with none.
+    public func room(_ slot: ClaudeAccountSlotState, now: Double) -> Double {
+        let windows = liveWindows(slot, now: now)
+        return windows.isEmpty ? unknownHeadroom : 1 - (windows.map(\.utilization).max() ?? 0)
+    }
+
+    /// The account to use, or nil when none is eligible: the soonest 7-day reset among the
+    /// eligible accounts (rule 3), then the most room, then pool order. O(pool).
     public func pick(from pool: [ClaudeAccount], state: ClaudeAccountState, now: Double, excluding excluded: Set<String> = [], model: String? = nil) -> ClaudeAccount? {
-        let candidates = pool.enumerated().compactMap { index, account -> (Int, ClaudeAccount, Double, Double)? in
+        let candidates = pool.enumerated().compactMap { index, account -> (Double, Double, Int, ClaudeAccount)? in
             let slot = state.slots[account.id] ?? ClaudeAccountSlotState()
             guard !excluded.contains(account.id), isEligible(slot, now: now, model: model) else { return nil }
-            return (index, account, headroom(slot, now: now), weekReset(slot, now: now) ?? .infinity)
+            return (weekReset(slot, now: now) ?? .infinity, -room(slot, now: now), index, account)
         }
-        let comfortableOnes = candidates.filter { $0.2 >= comfortable }
-        if let best = comfortableOnes.min(by: { ($0.3, -$0.2, $0.0) < ($1.3, -$1.2, $1.0) }) { return best.1 }
-        return candidates.min(by: { (-$0.2, $0.0) < (-$1.2, $1.0) })?.1
+        return candidates.min { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }?.3
+    }
+
+    /// The owner's rules 1 and 2: a Fable session keeps Fable on the soonest-reset account that
+    /// still has it; with none, it gets the soonest-reset account with room and runs Opus.
+    /// Other families are only kept off accounts where that family is out. Nil: nothing usable.
+    public func choose(from pool: [ClaudeAccount], state: ClaudeAccountState, now: Double, excluding excluded: Set<String> = [], model: String? = nil) -> ClaudeAccountChoice? {
+        if let account = pick(from: pool, state: state, now: now, excluding: excluded, model: model) {
+            return ClaudeAccountChoice(account: account, fallsBackToOpus: false)
+        }
+        guard model == Self.fableFamily, let account = pick(from: pool, state: state, now: now, excluding: excluded, model: Self.opusFamily) else { return nil }
+        return ClaudeAccountChoice(account: account, fallsBackToOpus: true)
     }
 
     /// The earliest time an account of the pool may be usable again, with that account; nil
@@ -550,14 +605,16 @@ public struct ClaudeAccountEngine: Sendable {
         return [ClaudeAccountEvent("drain", [("session", session), ("from", account.id), ("to", target.id), ("used", used)])]
     }
 
-    /// Places a new launch: the picked account, recorded for amendment C; nil when none is
-    /// eligible (the launch then keeps today's behaviour).
-    public func placeLaunch(session: String?, pool: [ClaudeAccount], state: inout ClaudeAccountState, now: Double) -> (ClaudeAccount?, [ClaudeAccountEvent]) {
-        guard let account = picker.pick(from: pool, state: state, now: now) else {
-            return (nil, [ClaudeAccountEvent("launch-none", [("session", session ?? "-")])])
+    /// Places a new launch by the owner's rule (``ClaudeAccountPicker/choose(from:state:now:excluding:model:)``),
+    /// recorded for amendment C; nil when none is eligible (the launch then keeps today's
+    /// behaviour). `model` is the launch's model family (`fable`), nil when unknown.
+    public func placeLaunch(session: String?, pool: [ClaudeAccount], state: inout ClaudeAccountState, now: Double, model: String? = nil) -> (ClaudeAccountChoice?, [ClaudeAccountEvent]) {
+        guard let choice = picker.choose(from: pool, state: state, now: now, model: model) else {
+            return (nil, [ClaudeAccountEvent("launch-none", [("session", session ?? "-")] + (model.map { [("model", $0)] } ?? []))])
         }
-        note(session: session, on: account, state: &state)
-        return (account, [ClaudeAccountEvent("launch-pick", [("session", session ?? "-"), ("slot", account.id)])])
+        note(session: session, on: choice.account, state: &state)
+        let switched = choice.fallsBackToOpus ? [("model", ClaudeAccountPicker.opusModel)] : []
+        return (choice, [ClaudeAccountEvent("launch-pick", [("session", session ?? "-"), ("slot", choice.account.id)] + switched)])
     }
 
     /// Records that a session runs on an account (a launch that already chose one counts too).
@@ -582,13 +639,18 @@ public struct ClaudeAccountEngine: Sendable {
         let tried = attempt > 1 ? [("attempt", String(attempt))] : []
         // The failed account was just marked out, so it is excluded. A session parked earlier
         // may go back to it once its reset has passed (it is picked only if no longer out).
-        let excluded: Set<String> = previous?.outcome == .parked ? [] : [account.id]
-        if let target = picker.pick(from: pool, state: state, now: now, excluding: excluded, model: model) {
+        // A model-only limit marked only that model out: the account stays open to the Opus
+        // fallback (rule 2), and its model mark already keeps the failed model off it.
+        let excluded: Set<String> = previous?.outcome == .parked || Self.isModelOnly(failure, model: model) ? [] : [account.id]
+        if let choice = picker.choose(from: pool, state: state, now: now, excluding: excluded, model: model) {
+            let target = choice.account
             note(session: session, on: target, state: &state)
-            let decision = ClaudeAccountDecision(outcome: .moved, session: session, from: account.id, to: target.id, at: now, attempts: attempt)
+            let switched = choice.fallsBackToOpus ? ClaudeAccountPicker.opusModel : nil
+            let decision = ClaudeAccountDecision(outcome: .moved, session: session, from: account.id, to: target.id, at: now, attempts: attempt, model: switched)
             state.decisions[failure.recordID] = decision
             state.trim()
-            return (decision, target, [ClaudeAccountEvent("move", [("session", session), ("from", account.id), ("to", target.id)] + tried)])
+            let modelPart = switched.map { [("model", $0)] } ?? []
+            return (decision, target, [ClaudeAccountEvent("move", [("session", session), ("from", account.id), ("to", target.id)] + modelPart + tried)])
         }
         let decision = ClaudeAccountDecision(outcome: .parked, session: session, from: account.id, to: nil, at: now, attempts: attempt)
         state.decisions[failure.recordID] = decision
@@ -600,6 +662,13 @@ public struct ClaudeAccountEngine: Sendable {
         events += armWake(pool: pool, state: &state, now: now, rearm: false)
         state.trim()
         return (decision, nil, events)
+    }
+
+    /// Whether `failure` is a limit of one model family only (``markFailed`` then marked only
+    /// that family out).
+    static func isModelOnly(_ failure: ClaudeTurnFailure, model: String?) -> Bool {
+        guard model != nil, case let .usageLimit(_, _, limitType, _) = failure else { return false }
+        return ClaudeUsageReader.isModelScoped(limitType: limitType)
     }
 
     /// Records that a decided move could not be carried out, so the app pauses as today.
@@ -640,10 +709,16 @@ public struct ClaudeAccountEngine: Sendable {
     /// - Parameters:
     ///   - failedFamily: The failed session's model family (`fable`).
     ///   - targetModel: The model to switch to (`claude-opus-5-5`).
-    public func decideInPlace(_ failure: ClaudeTurnFailure, session: String, on account: ClaudeAccount, failedFamily: String?, targetModel: String, state: inout ClaudeAccountState, now: Double) -> (ClaudeAccountDecision, [ClaudeAccountEvent])? {
+    ///   - pool: The accounts; the switch happens only where the owner's rule (6 Dec 2026) puts
+    ///     the session: no account has the failed family left, and the soonest-reset account
+    ///     with room for the target model is this one. Otherwise the session moves (rule 1:
+    ///     to an account with Fable left; rule 3: to the soonest-reset account on Opus).
+    public func decideInPlace(_ failure: ClaudeTurnFailure, session: String, on account: ClaudeAccount, failedFamily: String?, targetModel: String, pool: [ClaudeAccount], state: inout ClaudeAccountState, now: Double) -> (ClaudeAccountDecision, [ClaudeAccountEvent])? {
         guard case let .usageLimit(_, _, limitType, _) = failure, ClaudeUsageReader.isModelScoped(limitType: limitType),
               let failedFamily, failedFamily != ClaudeTranscriptEvidence.family(of: targetModel),
-              picker.isEligible(state.slots[account.id] ?? ClaudeAccountSlotState(), now: now) else { return nil }
+              picker.isEligible(state.slots[account.id] ?? ClaudeAccountSlotState(), now: now),
+              picker.pick(from: pool, state: state, now: now, model: failedFamily) == nil,
+              picker.pick(from: pool, state: state, now: now, model: ClaudeTranscriptEvidence.family(of: targetModel))?.id == account.id else { return nil }
         let previous = state.decisions[failure.recordID]
         if let previous, !mayDecideInPlace(previous, state: state, now: now) { return nil }
         let attempt = (previous.map { $0.attempts ?? 1 } ?? 0) + 1
@@ -728,7 +803,10 @@ public struct ClaudeAccountEngine: Sendable {
 
     /// The earliest release over the parked sessions, each with its own model family.
     func nextRelease(pool: [ClaudeAccount], state: ClaudeAccountState, now: Double) -> (account: ClaudeAccount, at: Double)? {
-        let models = state.parked.isEmpty ? [nil] : Array(Set(state.parked.map { parkedModel($0, state: state, now: now) }))
+        // A parked Fable session can also wake on Opus (the owner's rule 2), so its release is
+        // the sooner of Fable's and Opus's.
+        let families = state.parked.isEmpty ? [nil] : Array(Set(state.parked.map { parkedModel($0, state: state, now: now) }))
+        let models = families + (families.contains(ClaudeAccountPicker.fableFamily) ? [ClaudeAccountPicker.opusFamily] : [])
         return models.compactMap { picker.earliestRelease(from: pool, state: state, now: now, model: $0) }.min { $0.at < $1.at }
     }
 
@@ -748,13 +826,17 @@ public struct ClaudeAccountEngine: Sendable {
         var woken: [(session: ClaudeParkedSession, target: ClaudeAccount)] = []
         var waiting: [ClaudeParkedSession] = []
         for parked in current {
-            // Picked one by one: each placement lowers its target's headroom for the next.
-            guard let target = picker.pick(from: pool, state: state, now: now, model: parkedModel(parked, state: state, now: now)) else {
+            // Picked one by one, by the owner's rule: a Fable session with no Fable left
+            // anywhere wakes on Opus (its entry's ``ClaudeParkedSession/opusCommand``).
+            guard let choice = picker.choose(from: pool, state: state, now: now, model: parkedModel(parked, state: state, now: now)) else {
                 waiting.append(parked)
                 continue
             }
+            let target = choice.account
             note(session: parked.session, on: target, state: &state)
-            woken.append((session: parked, target: target))
+            var entry = parked
+            entry.wokenOnOpus = choice.fallsBackToOpus ? true : nil
+            woken.append((session: entry, target: target))
         }
         state.parked = waiting
         state.wakeAt = nil

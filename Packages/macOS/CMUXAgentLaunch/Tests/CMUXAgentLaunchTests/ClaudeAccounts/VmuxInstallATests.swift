@@ -28,8 +28,11 @@ struct VmuxInstallATests {
     }
 
     /// The live Fable limit of 12 Nov on the default login, handled with or without item 3(b).
+    /// For a team seat (`inPlace`) every other account is out of Fable too: under the owner's
+    /// rule (6 Dec 2026) the switch in place happens only when no account has Fable left.
     static func fableCase(inPlace: String?, slots: Int = 3) throws -> (TempAccounts, ClaudeAccountService, FakeClock, String, ClaudeAccountService.FailureOutcome) {
         let accounts = try TempAccounts(slots: slots)
+        if inPlace != nil { try markFableOut(accounts, slots: slots) }
         let clock = FakeClock(M.now)
         let service = accounts.service(prober: LyingProber(clock: clock), clock: clock)
         let path = try accounts.write(lines: [M.fableReply, M.fableLimit], name: "fable")
@@ -39,6 +42,14 @@ struct VmuxInstallATests {
     }
 
     static let fableRecord = "35ac8ce9-0647-49e8-b3d9-d383f8dd67b1"
+
+    /// Marks Fable out on the default login and slots 1...`slots` for a week from `M.now` (an
+    /// older tool that parked a seat had marked its account already).
+    static func markFableOut(_ accounts: TempAccounts, slots: Int) throws {
+        try accounts.store.withState { state in
+            for slot in ["default"] + (1...slots).map(String.init) { state.slots[slot, default: ClaudeAccountSlotState()].modelOutUntil = ["fable": M.now + 7 * 86_400] }
+        }
+    }
 
     // MARK: Item 3(b): Fable limit on an account with credit
 
@@ -104,7 +115,7 @@ struct VmuxInstallATests {
         let engine = ClaudeAccountEngine()
         var state = ClaudeAccountState()
         let failure = ClaudeTurnFailure.usageLimit(recordID: "r", resetsAt: M.now + 3_600, limitType: "seven_day_opus", at: M.now)
-        #expect(engine.decideInPlace(failure, session: "s", on: .defaultLogin, failedFamily: "opus", targetModel: Self.opus, state: &state, now: M.now) == nil)
+        #expect(engine.decideInPlace(failure, session: "s", on: .defaultLogin, failedFamily: "opus", targetModel: Self.opus, pool: [.defaultLogin], state: &state, now: M.now) == nil)
         #expect(state.decisions.isEmpty)
     }
 
@@ -165,6 +176,7 @@ struct VmuxInstallATests {
     @Test("3(b): a seat parked on Fable by the old tool is switched in place, and leaves the parked list")
     func parkedSeatIsSwitched() throws {
         let accounts = try TempAccounts(slots: 1)
+        try Self.markFableOut(accounts, slots: 1)
         _ = try accounts.store.withState { state in
             state.decisions[Self.fableRecord] = ClaudeAccountDecision(outcome: .parked, session: Self.session, from: "default", to: nil, at: M.now - 3_600)
             state.parked = [ClaudeParkedSession(session: Self.session, from: "default", workspaceID: "w", surfaceID: "p", command: "c", at: M.now - 3_600, model: "fable")]

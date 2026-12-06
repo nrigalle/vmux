@@ -119,8 +119,14 @@ extension CMUXCLI {
             let service = ClaudeAccountService(store: store, prober: ClaudeAccountProbe(executable: claude))
             // A flag read as a session id by an older wrapper is no session (install A, item 10).
             let session = ClaudeAccountService.launchSessionArgument(optionValue(commandArgs, name: "--session"))
-            if let account = service.accountForLaunch(session: session, environment: ProcessInfo.processInfo.environment) {
-                print(account.directory ?? "default")
+            // The launch's model (`--model` from the wrapper, else Claude's own default), so a
+            // Fable launch lands where Fable is left (the owner's rule, 6 Dec 2026).
+            let environment = ProcessInfo.processInfo.environment
+            let family = ClaudeAccountService.launchFamily(optionValue(commandArgs, name: "--model") ?? Self.claudeDefaultModel(environment: environment))
+            if let choice = service.launchChoice(session: session, environment: environment, model: family) {
+                print(choice.account.directory ?? "default")
+                // Line 2, read by wrappers that know it: no account has Fable left, run Opus.
+                if choice.fallsBackToOpus { print("model=\(ClaudeAccountPicker.opusModel)") }
             }
             // A launch never waits for a probe: stale readings are refreshed detached, for the
             // next launch (review round 1, P1-2).
@@ -268,7 +274,9 @@ extension CMUXCLI {
             captured: record.flatMap { Self.claudeSessionProcess($0) }?.environment ?? record?.launchCommand.map { $0.environment ?? [:] }, event: env
         )
         let account = failedEnvironment.flatMap { store.account(in: $0, pool: store.pool()) }
-        let parking = ClaudeParkedSession(session: session, from: account?.id ?? "?", workspaceID: workspaceId, surfaceID: surfaceId, command: resume, at: Date().timeIntervalSince1970)
+        // The same resume on Opus, for a wake that finds no account with Fable left (rule 2).
+        let opusResume = claudeResumeCommand(session: session, record: record, message: ClaudeAccountService.movedMessage, model: ClaudeAccountPicker.opusModel)
+        let parking = ClaudeParkedSession(session: session, from: account?.id ?? "?", workspaceID: workspaceId, surfaceID: surfaceId, command: resume, at: Date().timeIntervalSince1970, opusCommand: opusResume)
         // The hook can run before Claude flushed the failed record: look again for 5 s.
         var outcome = service.handleFailure(transcriptPath: transcript, session: session, environment: failedEnvironment, parking: parking, inPlaceModel: inPlace)
         for _ in 0..<5 where outcome == .ignored("no failed turn at the end of the transcript") {
@@ -284,7 +292,10 @@ extension CMUXCLI {
                 runClaudeModelSwitch(job, connect: connect)
             }
         case let .move(recordID, target):
-            guard let resume else {
+            // The owner's rule 2: no account has Fable left, so the move also switches to Opus.
+            let switched = service.movedModel(recordID: recordID)
+            let movedResume = switched == nil ? resume : claudeResumeCommand(session: session, record: record, message: ClaudeAccountService.movedMessage, model: switched)
+            guard let resume = movedResume else {
                 service.finishMove(recordID: recordID, error: "no plain claude resume for this launch")
                 return outcome
             }
@@ -493,8 +504,11 @@ extension CMUXCLI {
             let inPane = Self.claudeProcess(session: entry.session, surfaceID: entry.surfaceID ?? "") != nil
             let running = inPane || current.flatMap { Self.claudeSessionProcess($0) } != nil
             let paneSession = inPane || current?.surfaceId.caseInsensitiveCompare(entry.surfaceID ?? "") == .orderedSame ? entry.session : nil
+            // A wake with no Fable left anywhere runs the Opus resume (the owner's rule 2); an
+            // entry parked by an older tool has none and resumes as parked.
+            let command = entry.wokenOnOpus == true ? entry.opusCommand ?? entry.command : entry.command
             guard entry.mayRespawn(paneSession: paneSession, agentRunning: running),
-                  let resume = entry.command, let workspaceId = entry.workspaceID, let surfaceId = entry.surfaceID else {
+                  let resume = command, let workspaceId = entry.workspaceID, let surfaceId = entry.surfaceID else {
                 service.finishWake(session: entry.session, on: target, error: "pane no longer runs the session")
                 continue
             }
@@ -793,7 +807,17 @@ struct ClaudeModelSwitchJob {
 
 extension CMUXCLI {
     /// The model team seats switch to on a Fable limit (item 3(b)).
-    static let teamOpusModel = "claude-opus-5-5"
+    static let teamOpusModel = ClaudeAccountPicker.opusModel
+
+    /// Claude's own default model for a launch with no `--model`: `ANTHROPIC_MODEL`, else the
+    /// `model` of the settings file in `CLAUDE_CONFIG_DIR` (or `~/.claude`). Nil when unknown.
+    static func claudeDefaultModel(environment: [String: String]) -> String? {
+        if let model = environment["ANTHROPIC_MODEL"], !model.isEmpty { return model }
+        let dir = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? (NSHomeDirectory() + "/.claude")
+        guard let data = FileManager.default.contents(atPath: dir + "/settings.json"),
+              let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return settings["model"] as? String
+    }
     /// Sessions whose skipped drain was already logged by this watcher process.
     private nonisolated(unsafe) static var drainSkipsLogged: Set<String> = []
 
