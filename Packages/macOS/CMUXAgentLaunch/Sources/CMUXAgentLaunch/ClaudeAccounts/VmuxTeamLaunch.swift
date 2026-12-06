@@ -21,12 +21,15 @@ public enum VmuxTeamLaunch {
     /// The POSIX text run in the new pane's login shell: go to the team folder, select the
     /// account, name the seat, put the team's `scripts/team-bin` first on PATH when it exists,
     /// then replace the shell with the wrapper shim. A pane without the shim fails at once.
-    public static func innerCommand(folder: String, seat: String, model: String, prompt: String, account: ClaudeAccount?, teamBin: String?) -> String {
+    /// `idleGate` exports `CMUX_TEAM_IDLE_GATE=1` (the team opted in): only then do the
+    /// wrapper and `inject-settings` add the idle gate's Stop hook to the seat.
+    public static func innerCommand(folder: String, seat: String, model: String, prompt: String, account: ClaudeAccount?, teamBin: String?, idleGate: Bool = false) -> String {
         let quote = ClaudeAccountStore.shellQuote
         var text = "cd \(quote(folder)) || exit 1; "
         if let account { text += ClaudeAccountStore.shellSelection(of: account) }
         // The seat's team folder reaches its hooks (`cmux team idle-gate`) and its own commands.
         text += "export TEAM_SEAT=\(quote(seat)) VMUX_TEAM_FOLDER=\(quote(folder)); "
+        if idleGate { text += "export CMUX_TEAM_IDLE_GATE=1; " }
         if let teamBin { text += "export PATH=\(quote(teamBin))\":$PATH\"; " }
         text += #"exec "${CMUX_CLAUDE_WRAPPER_SHIM:?no wrapper shim in this pane}" --model "#
         return text + quote(model) + " --dangerously-skip-permissions " + quote(prompt)
@@ -34,11 +37,33 @@ public enum VmuxTeamLaunch {
 
     /// The full `surface.respawn` command: the login shell (`$SHELL -l -i -c`) running
     /// ``innerCommand(folder:seat:model:prompt:account:teamBin:)`` under `/bin/sh -c`.
-    public static func startCommand(folder: String, seat: String, model: String, prompt: String, account: ClaudeAccount?, teamBin: String?) -> String {
+    public static func startCommand(folder: String, seat: String, model: String, prompt: String, account: ClaudeAccount?, teamBin: String?, idleGate: Bool = false) -> String {
         let quote = ClaudeAccountStore.shellQuote
-        let inner = "/bin/sh -c " + quote(innerCommand(folder: folder, seat: seat, model: model, prompt: prompt, account: account, teamBin: teamBin))
+        let inner = "/bin/sh -c " + quote(innerCommand(folder: folder, seat: seat, model: model, prompt: prompt, account: account, teamBin: teamBin, idleGate: idleGate))
         let launcher = #"exec "${SHELL:-/bin/zsh}" -l -i -c "$1""#
         return "/bin/sh -c " + quote(launcher) + " vmux-team-open " + quote(inner)
+    }
+
+    /// The owner's floor of free disk for any new seat or build, GiB (6 Dec 2026).
+    public static let minimumFreeDiskGiB: Double = 15
+
+    /// Why a new seat may not open now, or nil when it may: free disk at or above `diskFloorGiB`,
+    /// and free memory above `memoryFloor` percent both now (`liveFree`) and on each of the
+    /// last `trend` readings (the team's minute log, when it keeps one: `[]` means none kept).
+    /// A reading that could not be made refuses: a seat never opens on silence. O(trend).
+    public static func openRefusal(liveFree: Int?, trend: [Int]?, memoryFloor: Int, freeDiskGiB: Double?, diskFloorGiB: Double) -> String? {
+        guard let freeDiskGiB else { return "the free disk could not be read" }
+        if freeDiskGiB < diskFloorGiB {
+            return String(format: "%.1f GiB of disk free, below the %.0f GiB floor: free space first", freeDiskGiB, diskFloorGiB)
+        }
+        guard let liveFree else { return "the free memory could not be read (memory_pressure)" }
+        guard let trend else { return "the memory trend log could not be read" }
+        let lowest = trend.min()
+        if liveFree <= memoryFloor || (lowest.map { $0 <= memoryFloor } ?? false) {
+            let history = lowest.map { ", lowest of the last \(trend.count) readings \($0) %" } ?? ""
+            return "free memory \(liveFree) % now\(history); it must be above \(memoryFloor) %"
+        }
+        return nil
     }
 
     /// The model family whose model-only limit keeps an account out (`opus`, `fable`...).

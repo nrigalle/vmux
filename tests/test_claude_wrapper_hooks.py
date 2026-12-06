@@ -1065,8 +1065,11 @@ def run_generated_settings_case(
             socket_state="live",
             argv=["hello"],
             generated_hook_settings=generated,
-            # TEAM_SEAT changes the standard document: never inherit the caller's.
-            setup_sandbox=node_validation_probe(log_path, {"TEAM_SEAT": ""} | extra),
+            # TEAM_SEAT with CMUX_TEAM_IDLE_GATE changes the standard document: never
+            # inherit the caller's.
+            setup_sandbox=node_validation_probe(
+                log_path, {"TEAM_SEAT": "", "CMUX_TEAM_IDLE_GATE": ""} | extra
+            ),
         )
         validations = len(read_lines(log_path))
     settings_text = ""
@@ -1097,11 +1100,23 @@ def test_standard_generated_settings_skip_node_validation(failures: list[str]) -
 
 
 def test_team_seat_generated_settings_skip_node_validation(failures: list[str]) -> None:
-    """A team seat's document is standard only while TEAM_SEAT names a seat."""
+    """A gated document is standard only for a seat whose team opted in.
+
+    TEAM_SEAT must name a seat and CMUX_TEAM_IDLE_GATE be 1. Counter-example
+    (TEAM-REVIEW finding 9): TEAM_SEAT alone, as a running team's seats have it,
+    keeps the plain document, so no gate appears in that team.
+    """
     team = generated_claude_hook_settings(team_seat=True)
-    for seat, expected in (("TEAM-CMD", 0), ("", 1), ("team-cmd", 1), ("ÉQUIPE", 1)):
+    cases = (
+        ("TEAM-CMD", "1", 0),
+        ("TEAM-CMD", "", 1),
+        ("", "1", 1),
+        ("team-cmd", "1", 1),
+        ("ÉQUIPE", "1", 1),
+    )
+    for seat, gate, expected in cases:
         code, _argv, stderr, text, validations = run_generated_settings_case(
-            team, extra_env={"TEAM_SEAT": seat}
+            team, extra_env={"TEAM_SEAT": seat, "CMUX_TEAM_IDLE_GATE": gate}
         )
         expect(code == 0, f"team seat {seat!r}: exit {code}: {stderr}", failures)
         expect(text == team, f"team seat {seat!r}: document changed", failures)
@@ -1112,9 +1127,13 @@ def test_team_seat_generated_settings_skip_node_validation(failures: list[str]) 
         )
     plain = generated_claude_hook_settings()
     _code, _argv, _stderr, _text, validations = run_generated_settings_case(
+        plain, extra_env={"TEAM_SEAT": "TEAM-CMD", "CMUX_TEAM_IDLE_GATE": "1"}
+    )
+    expect(validations == 1, "an opted-in seat took the plain document", failures)
+    _code, _argv, _stderr, _text, validations = run_generated_settings_case(
         plain, extra_env={"TEAM_SEAT": "TEAM-CMD"}
     )
-    expect(validations == 1, "a seat's wrapper took the plain document", failures)
+    expect(validations == 0, "a seat not opted in lost the plain document", failures)
 
 
 def test_nonstandard_generated_settings_still_validated_by_node(failures: list[str]) -> None:

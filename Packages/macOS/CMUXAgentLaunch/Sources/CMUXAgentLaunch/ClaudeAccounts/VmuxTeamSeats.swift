@@ -69,6 +69,16 @@ public enum VmuxTeamSeats {
         return seats
     }
 
+    /// The seats whose last registry line is a `close`: closed, and not opened again. O(lines).
+    public static func closed(registry text: String) -> Set<String> {
+        var last: [String: String] = [:]
+        for row in text.split(separator: "\n") {
+            let cells = row.split(separator: "\t", omittingEmptySubsequences: false)
+            if cells.count == 12, cells[2] == "open" || cells[2] == "close" { last[String(cells[1])] = String(cells[2]) }
+        }
+        return Set(last.filter { $0.value == "close" }.keys)
+    }
+
     /// A ledger time (`2026-12-06T12:41:38Z`) as epoch seconds; nil when malformed.
     public static func epoch(_ when: String) -> Double? {
         ISO8601DateFormatter().date(from: when)?.timeIntervalSince1970
@@ -107,16 +117,21 @@ public enum VmuxTeamSeats {
     // MARK: Close guard
 
     /// Why a seat may not be closed yet, or nil when it may: its `HANDOVER.md` must exist, hold
-    /// something, and be newer than the seat's last ledger line; and no open unit is built by it
-    /// or waits on it. `handover` is the file's size and modification time (epoch s), nil when
-    /// absent. O(lines + units).
-    public static func closeRefusal(seat: String, lines: [VmuxLedgerLine], ledger: VmuxLedger, handover: (size: UInt64, modified: Double)?) -> String? {
+    /// something, and be newer than the seat's last ledger line; no open unit is built by it or
+    /// waits on it; and no mailbox line waits undelivered (`undelivered`, the lines past its read
+    /// mark: closing would lose them; TEAM-REVIEW finding 7). `handover` is the file's size and
+    /// modification time (epoch s), nil when absent. O(lines + units).
+    public static func closeRefusal(seat: String, lines: [VmuxLedgerLine], ledger: VmuxLedger, handover: (size: UInt64, modified: Double)?, undelivered: ClosedRange<Int>? = nil) -> String? {
         guard let handover, handover.size > 0 else { return "\(seat) not closed: seats/\(seat)/HANDOVER.md is missing or empty" }
         if let last = lines.last(where: { $0.seat == seat }), let moved = epoch(last.when), handover.modified <= moved {
             return "\(seat) not closed: HANDOVER.md is older than its last ledger event (\(last.unit) \(last.event) at \(last.when))"
         }
         for unit in ledger.openUnits where unit.builder == seat || ledger.waitsOn(unit).contains(seat) {
             return "\(seat) not closed: unit \(unit.name) is open (\(ledger.phase(unit)), waits on \(ledger.waitsOn(unit).joined(separator: ", ")))"
+        }
+        if let undelivered {
+            let which = undelivered.count == 1 ? "line \(undelivered.lowerBound)" : "lines \(undelivered.lowerBound)-\(undelivered.upperBound)"
+            return "\(seat) not closed: mailbox \(which) not delivered yet (deliver them with cmux team deliver \(seat), or mark them read)"
         }
         return nil
     }
@@ -153,14 +168,25 @@ public enum VmuxTeamSeats {
         ledger.openUnits.compactMap { unit in
             if !unit.started, let first = unit.firstLimit, let opened = epoch(unit.openedAt) {
                 let minutes = awake(from: opened, now: now, readings: readings) / 60
-                if minutes > first { return "\(unit.name): not started \(Int(minutes)) min after its spec (first=\(Int(first)))" }
+                if minutes > first { return "\(unit.name): not started \(Self.minutes(minutes, measured: true)) min after its spec (first=\(Self.minutes(first)))" }
             }
             if unit.started, let limit = unit.maxLimit, let started = epoch(unit.startedAt) {
                 let minutes = awake(from: started, now: now, readings: readings) / 60
-                if minutes > limit { return "\(unit.name): open \(Int(minutes)) min since its start (max=\(Int(limit)))" }
+                if minutes > limit { return "\(unit.name): open \(Self.minutes(minutes, measured: true)) min since its start (max=\(Self.minutes(limit)))" }
             }
             return nil
         }
+    }
+
+    /// Minutes as written back to a person: up to two decimals with no trailing zero, so a
+    /// limit reads as it was given (`first=0.05` stays `0.05`, never `0`; TEAM-REVIEW finding
+    /// 10); a `measured` span of 10 minutes or more is whole minutes.
+    public static func minutes(_ value: Double, measured: Bool = false) -> String {
+        if measured && value >= 10 { return String(Int(value.rounded(.down))) }
+        var text = String(format: "%.2f", value)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text
     }
 
     // MARK: Idle gate

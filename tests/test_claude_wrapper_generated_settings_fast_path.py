@@ -44,10 +44,11 @@ def resolve_cmux_cli() -> str:
     raise RuntimeError("Unable to find cmux CLI binary. Set CMUX_CLI_BIN.")
 
 
-def inject_settings(cli: str, seat: str) -> str:
-    """Print the CLI's settings document, with TEAM_SEAT set when `seat` is given."""
+def inject_settings(cli: str, seat: str, gate: str = "") -> str:
+    """Print the CLI's settings document for a TEAM_SEAT and idle gate opt-in."""
     env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
     env |= {"CMUX_CLI_SENTRY_DISABLED": "1"} | ({"TEAM_SEAT": seat} if seat else {})
+    env |= {"CMUX_TEAM_IDLE_GATE": gate} if gate else {}
     command = [cli, "hooks", "claude", "inject-settings"]
     done = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
     return done.stdout
@@ -56,14 +57,20 @@ def inject_settings(cli: str, seat: str) -> str:
 def team_seat_failures(cli: str) -> list[str]:
     """Check a team seat's document: built by the CLI, standard for the wrapper, gated.
 
-    With TEAM_SEAT naming a seat the CLI adds the idle gate to Stop, and the wrapper
-    takes that exact document on its fast path; without TEAM_SEAT the gate is absent.
+    With TEAM_SEAT naming a seat and CMUX_TEAM_IDLE_GATE=1 the CLI adds the idle gate to
+    Stop, and the wrapper takes that exact document on its fast path. Counter-example
+    (TEAM-REVIEW finding 9): TEAM_SEAT alone, as a running team's seats have it, gets
+    the plain document, byte for byte.
     """
-    plain, seat = inject_settings(cli, ""), inject_settings(cli, "TEAM-CMD")
+    plain, seat = inject_settings(cli, ""), inject_settings(cli, "TEAM-CMD", "1")
     failures: list[str] = []
     if "team idle-gate" in plain or "team idle-gate" not in seat:
-        failures.append("the idle gate must be in a team seat's document only")
-    outcome = run_generated_settings_case(seat, {"TEAM_SEAT": "TEAM-CMD"})
+        failures.append("the idle gate must be in an opted-in seat's document only")
+    if inject_settings(cli, "TEAM-CMD") != plain:
+        failures.append("TEAM_SEAT without CMUX_TEAM_IDLE_GATE=1 changed the document")
+    outcome = run_generated_settings_case(
+        seat, {"TEAM_SEAT": "TEAM-CMD", "CMUX_TEAM_IDLE_GATE": "1"}
+    )
     code, _argv, stderr, settings_text, validations = outcome
     if code != 0 or settings_text != seat.rstrip("\n"):
         failures.append(f"team seat: wrapper exit {code}, document changed: {stderr}")

@@ -28,6 +28,17 @@ extension VmuxLedger {
         }
     }
 
+    /// The seats a spec line hands the unit to: its builder, its checkers and its lander (the
+    /// lead, else the spec's author, when it names none). The CLI checks each can be told
+    /// (TEAM-REVIEW finding 6: a unit handed to a closed or folderless seat moves for no one).
+    public func specSeats(_ line: VmuxLedgerLine) -> [String] {
+        let seats = Self.roles(line.note).seats
+        let named = [seats["builder"] ?? ""] + Self.names(seats["checkers"] ?? "") + Self.names(seats["lander"] ?? lead ?? line.seat)
+        var unique: [String] = []
+        for name in named where !name.isEmpty && name != Self.none && !unique.contains(name) { unique.append(name) }
+        return unique
+    }
+
     // MARK: Field shapes (no regex: each is a plain character test)
 
     /// A seat name: an upper-case letter, then upper-case letters, digits and `-`.
@@ -105,13 +116,36 @@ extension VmuxLedger {
             flaws.append("'\(name)' in the spec is not a seat\(leadNote)")
         }
         if checkers.contains(builder) { flaws.append("\(builder) cannot check its own unit") }
-        for name in Self.names(seats["after"] ?? "") where name == line.unit || !Self.isUnitName(name) {
+        let after = Self.names(seats["after"] ?? "")
+        for name in after where name == line.unit || !Self.isUnitName(name) {
             flaws.append("after=\(name): a unit waits only for other units")
+        }
+        if let loop = cycle(from: line.unit, after: after) {
+            flaws.append("after= makes a cycle \(loop.joined(separator: " -> ")): no unit of it could ever start")
         }
         if lander.count > 1 || (checkers.isEmpty && lander.isEmpty) {
             flaws.append("a unit has one lander at most, and a checker or a lander to close it")
         }
         return flaws
+    }
+
+    /// The cycle a unit's new `after=` list would close through the open units' own `after=`
+    /// (`u2 -> u1 -> u2`), or nil. A closed unit ends a chain (it no longer blocks), as does an
+    /// unknown name. TEAM-REVIEW finding 6: two specs naming each other were both accepted and
+    /// neither unit could ever start. Depth-first, each unit once: O(units + after names).
+    func cycle(from unit: String, after: [String]) -> [String]? {
+        var seen: Set<String> = []
+        func walk(_ path: [String]) -> [String]? {
+            guard let last = path.last else { return nil }
+            let next = last == unit ? after : (units[last].map { $0.closed.isEmpty ? $0.after : [] } ?? [])
+            for name in next where name != last {
+                if name == unit { return path + [name] }
+                guard seen.insert(name).inserted else { continue }
+                if let found = walk(path + [name]) { return found }
+            }
+            return nil
+        }
+        return walk([unit])
     }
 
     /// Why the line's hash is not the unit's staged hash; nil when it is (one may be shorter).

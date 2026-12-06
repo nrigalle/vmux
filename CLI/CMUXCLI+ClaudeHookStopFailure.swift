@@ -1458,7 +1458,7 @@ extension CMUXCLI {
             print(stopped.flatMap { $0 }.map { "team \"\($0.name)\" stopped" } ?? "no team is started in this workspace")
         case "idle-gate":
             runVmuxTeamIdleGate(args: Array(commandArgs.dropFirst()))
-        case "start", "open", "send", "deliver", "ledger", "idle", "ls", "wait", "close":
+        case "start", "open", "send", "deliver", "ledger", "idle", "ls", "wait", "close", "watch":
             // These need the app socket (`runVmuxTeamManagement`, `runVmuxTeamStart`).
             return false
         default:
@@ -1477,6 +1477,7 @@ extension CMUXCLI {
            cmux team ledger <unit> <event> [hash] [proof] [note] | ledger show | ledger ready
            cmux team idle [--minutes <n>]    | ls [--json]   (one status record per seat)
            cmux team close <SEAT>
+           cmux team watch [--every <s>]     (tells a stalled unit's builder and lead, once per limit)
            (all read --config, else $VMUX_TEAM_CONFIG, else the started team's file, else run on defaults in --folder or here)
     """
 

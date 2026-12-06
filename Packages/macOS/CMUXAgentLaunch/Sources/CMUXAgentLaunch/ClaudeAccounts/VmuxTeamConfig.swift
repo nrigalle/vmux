@@ -81,6 +81,22 @@ public struct VmuxTeamConfig: Equatable, Sendable {
         return value
     }
 
+    /// Whether the team opted in to the idle gate (`[watch] idle_gate = true`). Off by default:
+    /// a running team that does not opt in sees no new Stop hook (lead decision, 6 Dec 2026).
+    public var idleGate: Bool { values["watch.idle_gate"]?.lowercased() == "true" }
+
+    /// The free-memory floor a new seat needs, whole percent (`[watch] open_floor_percent`,
+    /// default 45, as the team scripts' `mem_gate.sh`).
+    public var memoryFloor: Int { values["watch.open_floor_percent"].flatMap { Int($0) }.map { max(0, $0) } ?? 45 }
+
+    /// How many of the last memory trend readings must be above the floor
+    /// (`[watch] open_floor_readings`, default 5).
+    public var memoryReadings: Int { values["watch.open_floor_readings"].flatMap { Int($0) }.map { max(1, $0) } ?? 5 }
+
+    /// The free disk a new seat needs, GiB: the owner's 15 GiB rule (6 Dec 2026), which a team
+    /// may raise (`[watch] open_min_free_disk_gib`) but never lower.
+    public var diskFloorGiB: Double { max(VmuxTeamLaunch.minimumFreeDiskGiB, values["watch.open_min_free_disk_gib"].flatMap { Double($0) } ?? 0) }
+
     /// The agent and model of a role (`[models] builder = "claude claude-opus-5-5"`).
     public func model(role: String) -> (agent: String, model: String)? {
         guard let text = values["models.\(role)"] else { return nil }

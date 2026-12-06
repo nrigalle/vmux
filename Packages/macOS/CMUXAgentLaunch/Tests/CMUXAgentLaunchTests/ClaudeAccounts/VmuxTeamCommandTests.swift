@@ -130,6 +130,37 @@ struct VmuxTeamCommandTests {
         #expect(ledger.refusal(selfWait) == "after=loop: a unit waits only for other units")
     }
 
+    @Test("Counter-example (TEAM-REVIEW 6): u1 after=u2 then u2 after=u1 is a cycle nobody could start; the second spec is refused")
+    func ledgerAfterCycle() {
+        var ledger = VmuxLedger(lead: nil)
+        let t = "2026-12-06T12:00:00Z"
+        // The reviewer's inputs: seat O opens both, each waiting for the other.
+        let one = VmuxLedgerLine(when: t, unit: "u1", seat: "O", event: "spec", digest: "-", proof: "-", note: "builder=A checkers=B lander=- after=u2 one")
+        #expect(ledger.refusal(one) == nil)
+        _ = ledger.apply(one)
+        let two = VmuxLedgerLine(when: t, unit: "u2", seat: "O", event: "spec", digest: "-", proof: "-", note: "builder=B checkers=A lander=- after=u1 two")
+        #expect(ledger.refusal(two) == "after= makes a cycle u2 -> u1 -> u2: no unit of it could ever start")
+        // A longer loop through a third unit, and a chain that ends at a closed unit, too.
+        let three = VmuxLedgerLine(when: t, unit: "u3", seat: "O", event: "spec", digest: "-", proof: "-", note: "builder=B checkers=A lander=- after=u1 three")
+        #expect(ledger.refusal(three) == nil)
+        _ = ledger.apply(three)
+        let back = VmuxLedgerLine(when: t, unit: "u2", seat: "O", event: "spec", digest: "-", proof: "-", note: "builder=B checkers=A lander=- after=u3 two")
+        #expect(ledger.refusal(back) == "after= makes a cycle u2 -> u3 -> u1 -> u2: no unit of it could ever start")
+        _ = ledger.apply(VmuxLedgerLine(when: t, unit: "u1", seat: "O", event: "dropped", digest: "-", proof: "-", note: "gone"))
+        #expect(ledger.refusal(two) == nil)
+        #expect(ledger.specSeats(two) == ["B", "A"])
+        #expect(ledger.specSeats(VmuxLedgerLine(when: t, unit: "u4", seat: "O", event: "spec", digest: "-", proof: "-", note: "builder=C checkers=- x")) == ["C", "O"])
+    }
+
+    @Test("Counter-example (TEAM-REVIEW 6): a seat whose last registry line is close is closed; opened again, it is not")
+    func closedSeats() {
+        let open = "t\tB\topen\tW\tS\tsurface:9\t-\tr\tm\t1\ts\tA\n"
+        let close = open.replacingOccurrences(of: "\topen\t", with: "\tclose\t")
+        #expect(VmuxTeamSeats.closed(registry: open + close) == ["B"])
+        #expect(VmuxTeamSeats.closed(registry: open + close + open).isEmpty)
+        #expect(VmuxTeamSeats.closed(registry: "bad line\n").isEmpty)
+    }
+
     @Test("Counter-example: a seat controls only the panes it opened and their descendants")
     func lineageControl() {
         func seat(_ name: String, parent: String) -> VmuxTeamSeat {
@@ -153,15 +184,46 @@ struct VmuxTeamCommandTests {
         #expect(VmuxTeamMailbox.lineCount("") == 0)
         #expect(VmuxTeamMailbox.lineCount("a\nb\n") == 2)
         #expect(VmuxTeamMailbox.lineCount("a\nb") == 2)
-        #expect(VmuxTeamMailbox.pending(lineCount: 4, delivered: 0) == 1...4)
-        #expect(VmuxTeamMailbox.pending(lineCount: 4, delivered: 4) == nil)
-        #expect(VmuxTeamMailbox.pending(lineCount: 6, delivered: 4) == 5...6)
-        #expect(VmuxTeamMailbox.pending(lineCount: 2, delivered: 4) == 1...2)
-        #expect(VmuxTeamMailbox.mark(nil) == 0)
-        #expect(VmuxTeamMailbox.mark("7\n") == 7)
-        #expect(VmuxTeamMailbox.mark("-3") == 0)
+        typealias Position = VmuxTeamMailbox.Position
+        let text = Array("one\ntwo\nthr".utf8)
+        // Only complete lines count: the third, still being written, is not delivered half.
+        let start = VmuxTeamMailbox.start(nil, device: 7, inode: 9, size: text.count)
+        let end = VmuxTeamMailbox.advance(start, over: text)
+        #expect(end == Position(lines: 2, inode: 9, device: 7, offset: 8))
+        #expect(VmuxTeamMailbox.pending(from: start, to: end) == 1...2)
+        #expect(VmuxTeamMailbox.pending(from: end, to: end) == nil)
+        // Delivered through line 2 on this file: nothing pending until a line completes.
+        #expect(VmuxTeamMailbox.start(end, device: 7, inode: 9, size: text.count) == end)
+        let grown = VmuxTeamMailbox.advance(end, over: Array("thr\nfour\n".utf8))
+        #expect(VmuxTeamMailbox.pending(from: end, to: grown) == 3...4)
+        // Replaced (another inode) or cut (offset past the end): from the first line again.
+        #expect(VmuxTeamMailbox.start(end, device: 7, inode: 10, size: 100) == Position(inode: 10, device: 7))
+        #expect(VmuxTeamMailbox.start(end, device: 7, inode: 9, size: 3) == Position(inode: 9, device: 7))
         #expect(VmuxTeamMailbox.deliveryLine(seat: "A", mailbox: "/t/seats/A/MAILBOX.md", lines: 5...6, tag: "t1") == "You are A. Read lines 5 through 6 of /t/seats/A/MAILBOX.md. [t1]")
         #expect(VmuxTeamMailbox.deliveryLine(seat: "A", mailbox: "/m", lines: 3...3, tag: "t2") == "You are A. Read line 3 of /m. [t2]")
+    }
+
+    @Test("The checkpoint is the team scripts' own: confirmed and failed deliveries keep their keys and only theirs")
+    func scriptsCheckpoint() throws {
+        typealias Position = VmuxTeamMailbox.Position
+        // As scripts/mark_read.sh writes it, plus a key the scripts' loader would refuse.
+        let stored: [String: Any] = ["failures": 2, "attempt": NSNull(), "last_blocker": 5, "stray": 1,
+                                     "confirmed": ["lines": 3, "inode": 9, "device": 7, "offset": 30]]
+        #expect(VmuxTeamMailbox.confirmed(in: stored) == Position(lines: 3, inode: 9, device: 7, offset: 30))
+        let end = Position(lines: 5, inode: 9, device: 7, offset: 50)
+        let confirmed = VmuxTeamMailbox.confirming(stored, at: end, now: 100)
+        #expect(Set(confirmed.keys) == ["failures", "attempt", "last_blocker", "last_attempt", "confirmed"])
+        #expect(VmuxTeamMailbox.confirmed(in: confirmed) == end)
+        #expect((confirmed["failures"] as? Int) == 0 && (confirmed["last_attempt"] as? Int) == 100 && confirmed["attempt"] is NSNull)
+        let failed = VmuxTeamMailbox.failing(stored, now: 200)
+        #expect(VmuxTeamMailbox.confirmed(in: failed) == VmuxTeamMailbox.confirmed(in: stored))
+        #expect((failed["failures"] as? Int) == 3 && (failed["last_attempt"] as? Int) == 200 && failed["stray"] == nil)
+        // A wake the sweep typed and has not confirmed.
+        let attempt: [String: Any] = ["attempt": ["pid": "1", "words": "You are A. [m1]", "surface": "S", "end": end.json]]
+        #expect(VmuxTeamMailbox.pendingAttempt(in: attempt)?.end == end)
+        let data = try JSONSerialization.data(withJSONObject: confirmed)
+        let back = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(VmuxTeamMailbox.confirmed(in: back) == end)
     }
 
     // MARK: Account rule
@@ -223,6 +285,16 @@ struct VmuxTeamCommandTests {
         #expect(VmuxTeamSeats.closeRefusal(seat: "B", lines: Self.lines, ledger: ledger, handover: (10, lastMove + 5)) == nil)
     }
 
+    @Test("Counter-example (TEAM-REVIEW 7): a seat with an undelivered mailbox line is not closed")
+    func closeRefusedWithUndeliveredMail() throws {
+        let dropped = Self.lines + [VmuxLedgerLine(when: "2026-12-06T12:02:00Z", unit: "u", seat: "VMUX-LEAD", event: "dropped", digest: "-", proof: "-", note: "not needed")]
+        let ledger = VmuxLedger.replay(dropped, lead: "VMUX-LEAD")
+        let after = try #require(VmuxTeamSeats.epoch("2026-12-06T12:03:00Z"))
+        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: dropped, ledger: ledger, handover: (10, after), undelivered: 1...1)
+            == "A not closed: mailbox line 1 not delivered yet (deliver them with cmux team deliver A, or mark them read)")
+        #expect(VmuxTeamSeats.closeRefusal(seat: "A", lines: dropped, ledger: ledger, handover: (10, after), undelivered: 4...6)?.contains("mailbox lines 4-6") == true)
+    }
+
     @Test("A seat whose unit was dropped and whose handover is newer may be closed")
     func closeAllowedAfterDrop() throws {
         let dropped = Self.lines + [VmuxLedgerLine(when: "2026-12-06T12:02:00Z", unit: "u", seat: "VMUX-LEAD", event: "dropped", digest: "-", proof: "-", note: "not needed")]
@@ -251,6 +323,46 @@ struct VmuxTeamCommandTests {
         let late = VmuxTeamSeats.ClockReading(at: t0 + 70 * 60, boot: 100, slept: 50)
         #expect(VmuxTeamSeats.stalled(ledger: ledger, now: late, readings: [base]) == ["u: open 65 min since its start (max=60)"])
         #expect(VmuxTeamSeats.awake(from: t0, now: late, readings: []) == 70 * 60)
+    }
+
+    @Test("Counter-example (TEAM-REVIEW 10): a limit under a minute prints as given, first=0.05, never first=0")
+    func clockMinutesAsGiven() throws {
+        let t0 = try #require(VmuxTeamSeats.epoch("2026-12-06T12:00:00Z"))
+        let spec = VmuxLedgerLine(when: "2026-12-06T12:00:00Z", unit: "u", seat: "O", event: "spec", digest: "-", proof: "-", note: "builder=A checkers=- first=0.05 x")
+        let ledger = VmuxLedger.replay([spec], lead: nil)
+        let now = VmuxTeamSeats.ClockReading(at: t0 + 30, boot: 100, slept: 0)
+        #expect(VmuxTeamSeats.stalled(ledger: ledger, now: now, readings: []) == ["u: not started 0.5 min after its spec (first=0.05)"])
+        #expect(VmuxTeamSeats.minutes(12.5) == "12.5" && VmuxTeamSeats.minutes(12.5, measured: true) == "12" && VmuxTeamSeats.minutes(3) == "3")
+    }
+
+    // MARK: Open gate
+
+    @Test("Counter-examples: a seat does not open below 15 GiB free disk, at or under the memory floor now or in the trend, or on a missing reading")
+    func openGate() {
+        let open = { (live: Int?, trend: [Int]?, disk: Double?) in
+            VmuxTeamLaunch.openRefusal(liveFree: live, trend: trend, memoryFloor: 45, freeDiskGiB: disk, diskFloorGiB: 15)
+        }
+        #expect(open(60, [50, 61], 67) == nil)
+        #expect(open(60, [], 67) == nil)
+        #expect(open(60, [50, 61], 14.9) == "14.9 GiB of disk free, below the 15 GiB floor: free space first")
+        #expect(open(45, [], 67) == "free memory 45 % now; it must be above 45 %")
+        #expect(open(60, [50, 40], 67) == "free memory 60 % now, lowest of the last 2 readings 40 %; it must be above 45 %")
+        #expect(open(nil, [], 67)?.contains("could not be read") == true)
+        #expect(open(60, nil, 67)?.contains("trend log could not be read") == true)
+        #expect(open(60, [], nil) == "the free disk could not be read")
+        // A team may raise the disk floor, never lower it under the owner's 15 GiB.
+        #expect(VmuxTeamConfig.parse("[watch]\nopen_min_free_disk_gib = 5\n").diskFloorGiB == 15)
+        #expect(VmuxTeamConfig.parse("[watch]\nopen_min_free_disk_gib = 40\n").diskFloorGiB == 40)
+        #expect(VmuxTeamConfig.parse("[watch]\nopen_floor_percent = 10\nopen_floor_readings = 3\n").memoryFloor == 10)
+    }
+
+    @Test("Counter-example (TEAM-REVIEW 9): the idle gate is off unless the team opts in; the start command exports it only then")
+    func idleGateOptIn() {
+        #expect(VmuxTeamConfig.parse("[team]\nname = \"t\"\n").idleGate == false)
+        #expect(VmuxTeamConfig.parse("[watch]\nidle_gate = true\n").idleGate == true)
+        let off = VmuxTeamLaunch.innerCommand(folder: "/t", seat: "A", model: "m", prompt: "p", account: nil, teamBin: nil)
+        let on = VmuxTeamLaunch.innerCommand(folder: "/t", seat: "A", model: "m", prompt: "p", account: nil, teamBin: nil, idleGate: true)
+        #expect(!off.contains("CMUX_TEAM_IDLE_GATE") && on.contains("export CMUX_TEAM_IDLE_GATE=1; "))
     }
 
     // MARK: Idle gate

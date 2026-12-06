@@ -3,9 +3,12 @@
 
 Each test is a counter-example or a proof that one command does what it says and writes
 nothing when it refuses. The CLI is CMUX_CLI_BIN; the hook store, team store and account
-pool point at empty temporary folders, so no live session or pane is ever touched.
+pool point at empty temporary folders, so no live session or pane is ever touched. Tests
+named after TEAM-REVIEW's findings use the reviewer's own inputs
+(seats/TEAM-REVIEW/tools/test_review_counterexamples.py at 613085cc945).
 Cost: one CLI process per step (well under a second each); the wake test waits at most
-WAKE_WAIT_S for the detached wake's log line.
+WAKE_WAIT_S for the detached wake's log line; the parallel test starts PARALLEL CLIs at
+once; the wait and clock tests sleep a few seconds by design.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ from __future__ import annotations
 import os
 import json
 import time
+import fcntl
 import tempfile
 import unittest
 import threading
@@ -21,10 +25,18 @@ import socketserver
 
 from pathlib import Path
 from typing import cast, final, override
+from concurrent.futures import ThreadPoolExecutor
 
 WAKE_WAIT_S = 15.0
+PARALLEL = 40
+BODY = "x" * 200
+WAIT_LIMIT_S = 4
 SURFACE = "C69CEE0E-6FD0-43B9-BB2D-95537A12DDFD"
 WORKSPACE = "4BD629BA-E63C-42B7-B557-8F13BFF09192"
+CHILD_A = "0A0A0A0A-1111-4111-8111-111111111111"
+CHILD_B = "0B0B0B0B-2222-4222-8222-222222222222"
+CHILD_C = "0C0C0C0C-3333-4333-8333-333333333333"
+SCRIPT_KEYS = {"failures", "last_attempt", "last_blocker", "attempt", "confirmed"}
 TEAM_TOML = """[team]
 name = "Test team"
 lead = "LEAD-X"
@@ -33,7 +45,24 @@ builder = "claude claude-opus-5-5"
 helper = "codex gpt-6"
 [accounts]
 full_use = 0.95
+[watch]
+open_floor_percent = 0
 """
+
+
+def caller_tty() -> str:
+    """Name the terminal of the nearest ancestor that has one, as the CLI finds it."""
+    pid = os.getpid()
+    while pid > 1:
+        ps = ["/bin/ps", "-o", "ppid=,tty=", "-p", str(pid)]
+        cells = subprocess.run(ps, capture_output=True, text=True, check=False).stdout
+        words = cells.split()
+        if len(words) != 2:
+            return ""
+        if words[1] not in {"??", "-"}:
+            return words[1]
+        pid = int(words[0])
+    return ""
 
 
 @final
@@ -47,6 +76,8 @@ class FakeAppServer(socketserver.ThreadingUnixStreamServer):
         super().__init__(path, FakeAppHandler)
         self.answers: dict[str, object] = answers
         self.requests: list[tuple[str, dict[str, object]]] = []
+        # The fake agent's transcript: each pasted text lands there, as on a submit.
+        self.transcript: Path | None = None
 
 
 class FakeAppHandler(socketserver.StreamRequestHandler):
@@ -64,6 +95,12 @@ class FakeAppHandler(socketserver.StreamRequestHandler):
             method = str(request["method"])
             params = cast("dict[str, object]", request.get("params") or {})
             app.requests.append((method, params))
+            if method == "terminal.paste" and app.transcript is not None:
+                stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+                message = {"role": "user", "content": params["text"]}
+                record = {"type": "user", "message": message, "timestamp": stamp}
+                with app.transcript.open("a", encoding="utf-8") as transcript:
+                    _ = transcript.write(json.dumps(record) + "\n")
             result = app.answers.get(method, {})
             reply: dict[str, object] = {"id": request["id"], "ok": result is not None}
             if result is None:
@@ -123,11 +160,17 @@ class TeamCommandsTest(unittest.TestCase):
         _ = subprocess.run(["/bin/rm", "-rf", str(self.tmp)], check=False)
 
     def cli(
-        self, *words: str, seat: str = "A", config: bool = True, cwd: Path | None = None
+        self,
+        *words: str,
+        seat: str = "A",
+        config: bool = True,
+        cwd: Path | None = None,
+        extra: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """Run the CLI on the fake socket, with the team file or none, empty stores."""
         keep = ("PATH", "HOME", "TMPDIR", "USER", "LANG")
         environment = {key: os.environ[key] for key in keep if key in os.environ}
+        environment |= extra or {}
         environment |= {
             "TEAM_SEAT": seat,
             "CMUX_CLI_SENTRY_DISABLED": "1",
@@ -164,12 +207,50 @@ class TeamCommandsTest(unittest.TestCase):
         opened = self.cli("ledger", "u1", "spec", "-", "-", note, seat="LEAD-X")
         assert opened.returncode == 0, opened.stderr
 
-    def register(self, seat: str, parent: str = "-") -> None:
-        """Write an open registry line for a seat on the fake pane."""
-        cells = ["2026-12-06T12:00:00Z", seat, "open", WORKSPACE, SURFACE]
+    def register(self, seat: str, parent: str = "-", surface: str = SURFACE) -> None:
+        """Write an open registry line for a seat on a fake pane."""
+        cells = ["2026-12-06T12:00:00Z", seat, "open", WORKSPACE, surface]
         cells += ["surface:7", "-", "builder", "claude-opus-5-5", "1", "s-1", parent]
         with (self.team / "state" / "seats.tsv").open("a", encoding="utf-8") as book:
             _ = book.write("\t".join(cells) + "\n")
+
+    def panes(self, *panes: tuple[str, str]) -> None:
+        """Answer system.tree with (surface, title) panes; the first is the caller's."""
+        tty = caller_tty()
+        assert tty, "no terminal above this test: the caller cannot be placed in a pane"
+        rows = [
+            {"id": surface, "ref": f"surface:{index}", "title": title, "tty": ""}
+            for index, (surface, title) in enumerate(panes)
+        ]
+        if rows:
+            rows[0]["tty"] = tty
+        workspace = {"id": WORKSPACE, "panes": [{"surfaces": rows}]}
+        self.answers["system.tree"] = {"windows": [{"workspaces": [workspace]}]}
+
+    def checkpoint(self, seat: str) -> dict[str, object]:
+        """Read the seat's checkpoint (the team scripts' format), {} when none."""
+        path = self.team / "state" / "ping-locks" / f"{seat}.json"
+        return (
+            cast("dict[str, object]", json.loads(path.read_text()))
+            if path.exists()
+            else {}
+        )
+
+    def mark_read(self, seat: str) -> None:
+        """Mark a mailbox read as scripts/mark_read.sh does, under the seat lock."""
+        locks = self.team / "state" / "ping-locks"
+        locks.mkdir(parents=True, exist_ok=True)
+        (self.team / "state" / "read-mark").mkdir(parents=True, exist_ok=True)
+        box = self.team / "seats" / seat / "MAILBOX.md"
+        with (locks / seat).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            lines = box.read_text().count("\n")
+            stat = box.stat()
+            confirmed = {"lines": lines, "inode": stat.st_ino, "device": stat.st_dev}
+            confirmed["offset"] = stat.st_size
+            data = {"failures": 0, "attempt": None, "confirmed": confirmed}
+            _ = (locks / f"{seat}.json").write_text(json.dumps(data))
+            _ = (self.team / "state" / "read-mark" / seat).write_text(f"{lines}\n")
 
     def ledger(self) -> str:
         """Read the team's ledger text."""
@@ -207,10 +288,8 @@ class TeamCommandsTest(unittest.TestCase):
         while time.monotonic() < deadline and "UNSUBMITTED B" not in self.read(log):
             time.sleep(0.1)
         # B has no open pane in the registry: the wake must say so, never claim a send.
-        assert (
-            "UNSUBMITTED B: not an open seat of this team; lines 1-1 wait"
-            in self.read(log)
-        )
+        assert "UNSUBMITTED B: not an open seat of this team" in self.read(log)
+        assert "lines 1-1 wait in its mailbox" in self.read(log)
         assert "SUBMITTED B:" not in self.read(log).replace("UNSUBMITTED B:", "")
 
     def test_ledger_refuses_a_proof_path_that_does_not_exist(self):
@@ -232,31 +311,42 @@ class TeamCommandsTest(unittest.TestCase):
         }
         sent = self.cli("send", "A", "hello there")
         assert sent.returncode == 1, sent.stdout + sent.stderr
-        assert "UNSUBMITTED A: no agent runs in its pane surface:7" in sent.stdout
+        assert (
+            "UNSUBMITTED A: line 1: no agent runs in its pane surface:7" in sent.stdout
+        )
         assert "terminal.paste" not in self.methods()
         mailbox = (self.team / "seats" / "A" / "MAILBOX.md").read_text()
         assert mailbox.endswith(" from A | hello there\n")
-        assert not (self.team / "seats" / "A" / ".delivered").exists()
+        confirmed = cast("dict[str, int]", self.checkpoint("A")["confirmed"])
+        assert confirmed["lines"] == 0
 
     def test_send_to_an_unknown_seat_is_unsubmitted(self):
         """A seat missing from the registry is UNSUBMITTED without any app request."""
         sent = self.cli("send", "B", "hello")
         assert sent.returncode == 1
-        assert "UNSUBMITTED B: not an open seat of this team" in sent.stdout
+        assert "UNSUBMITTED B: line 1: not an open seat of this team" in sent.stdout
         assert "terminal.paste" not in self.methods()
         nobody = self.cli("send", "ZED", "hello")
         assert "UNSUBMITTED ZED: no seat folder" in nobody.stdout
         assert not (self.team / "seats" / "ZED").exists()
 
     def test_delivered_lines_are_never_typed_again(self):
-        """Lines under the read mark are not delivered again: no app request at all."""
+        """Lines the team scripts marked read are not delivered again: no app request.
+
+        One delivery path, one read mark (VMUX-LEAD 12:55Z and the lead's round 2
+        decision): the checkpoint scripts/mark_read.sh writes, or only its count.
+        """
         self.register("A")
         box = self.team / "seats" / "A"
         _ = (box / "MAILBOX.md").write_text("one\ntwo\n", encoding="utf-8")
-        _ = (box / ".delivered").write_text("2\n", encoding="utf-8")
+        self.mark_read("A")
         again = self.cli("deliver", "A")
         assert again.returncode == 0, again.stdout + again.stderr
         assert "NOTHING NEW A: 2 mailbox lines, all delivered" in again.stdout
+        assert self.methods() == []
+        _ = (self.team / "state" / "ping-locks" / "A.json").unlink()
+        counted = self.cli("deliver", "A")
+        assert "NOTHING NEW A: 2 mailbox lines, all delivered" in counted.stdout
         assert self.methods() == []
 
     def test_defaults_without_a_team_file(self):
@@ -322,6 +412,10 @@ class TeamCommandsTest(unittest.TestCase):
             "ledger", "u1", "dropped", "-", "-", "not needed", seat="LEAD-X"
         )
         assert dropped.returncode == 0, dropped.stderr
+        unread = self.cli("close", "A")
+        assert unread.returncode == 2
+        assert "mailbox lines 1-2 not delivered yet" in unread.stderr
+        self.mark_read("A")
         closed = self.cli("close", "A")
         assert closed.returncode == 0, closed.stderr
         closes = [sent for method, sent in self.requests() if method == "surface.close"]
@@ -379,12 +473,14 @@ class TeamCommandsTest(unittest.TestCase):
         _ = (self.team / "seats" / "A" / "HANDOVER.md").write_text(
             "x", encoding="utf-8"
         )
+        self.panes((CHILD_B, "B"))
         refused = self.cli("close", "A", seat="B")
         assert refused.returncode == 2
         assert "A was opened by LEAD-X, not by B or a seat it opened" in refused.stderr
         assert "surface.close" not in self.methods()
         log = self.read(self.team / "state" / "team-refusals.log")
         assert "REFUSED close A by B" in log
+        self.panes((CHILD_B, "LEAD-X"))
         allowed = self.cli("close", "A", seat="LEAD-X")
         assert allowed.returncode == 0, allowed.stderr
 
@@ -401,10 +497,13 @@ class TeamCommandsTest(unittest.TestCase):
         assert "unit u2 waits for u1 (spec)" in early.stderr
 
     def test_wait_returns_on_a_child_news_and_checks_in_at_timeout(self):
-        """`wait`: an ended child is news at once; a working one gives CHECK-IN."""
+        """`wait`: a child that ended since the last wait is news; working: CHECK-IN."""
         self.register("A", parent="LEAD-X")
-        rows = [{"surface_id": SURFACE, "state": "done"}]
+        rows = [{"surface_id": SURFACE, "state": "working"}]
         self.answers["system.agent_status"] = {"surfaces": rows}
+        seen = self.cli("wait", "--children", "any", "--timeout", "1", seat="LEAD-X")
+        assert seen.returncode == 3, seen.stdout + seen.stderr
+        rows[0]["state"] = "done"
         news = self.cli("wait", "--children", "any", seat="LEAD-X")
         assert news.returncode == 0, news.stderr
         assert news.stdout.strip() == "NEWS A done"
@@ -430,18 +529,32 @@ class TeamCommandsTest(unittest.TestCase):
         mailbox = (self.team / "seats" / "A" / "MAILBOX.md").read_text()
         assert mailbox.endswith(" from LEAD-X | later please\n")
 
+    def test_idle_gate_is_off_unless_the_team_opts_in(self):
+        """TEAM-REVIEW 9: TEAM_SEAT alone (a running team's seat) gets no gate."""
+        self.spec()
+        started = self.cli("ledger", "u1", "start")
+        assert started.returncode == 0, started.stderr
+        assert self.cli("idle-gate").stdout.strip() == "{}"
+        assert self.cli("idle-gate", config=False).stdout.strip() == "{}"
+        assert not (self.team / "seats" / "A" / ".idle-gated").exists()
+        opted = self.config.read_text() + "idle_gate = true\n"
+        _ = self.config.write_text(opted, encoding="utf-8")
+        gate = json.loads(self.cli("idle-gate").stdout)
+        assert cast("dict[str, str]", gate)["decision"] == "block"
+
     def test_idle_gate_refuses_one_stop_per_open_unit(self):
         """The Stop hook gate blocks once while A's unit has no staged event."""
         self.spec()
         started = self.cli("ledger", "u1", "start")
         assert started.returncode == 0, started.stderr
-        gate = self.cli("idle-gate")
+        gate = self.cli("idle-gate", extra={"CMUX_TEAM_IDLE_GATE": "1"})
         assert gate.returncode == 0, gate.stderr
         decision = cast("dict[str, str]", json.loads(gate.stdout))
         assert decision["decision"] == "block"
         assert decision["reason"].startswith("unit u1 is still open on you (started)")
-        assert self.cli("idle-gate").stdout.strip() == "{}"
-        assert self.cli("idle-gate", seat="B").stdout.strip() == "{}"
+        on = {"CMUX_TEAM_IDLE_GATE": "1"}
+        assert self.cli("idle-gate", extra=on).stdout.strip() == "{}"
+        assert self.cli("idle-gate", seat="B", extra=on).stdout.strip() == "{}"
         assert self.methods() == []
 
     def test_open_refusals_come_before_any_pane(self):
@@ -460,6 +573,271 @@ class TeamCommandsTest(unittest.TestCase):
         codex = self.cli("open", "NEW", "--role", "helper")
         assert "only claude seats open here" in codex.stderr
         assert "surface.split" not in self.methods()
+
+    # MARK: TEAM-REVIEW counter-examples (the reviewer's inputs), then round 2 additions
+
+    def send_numbered(self, index: int) -> subprocess.CompletedProcess[str]:
+        """Send message `index` (a 200-character body) to seat A as O."""
+        return self.cli("send", "A", f"message-{index:03d}-{BODY}", seat="O")
+
+    def test_review_1_parallel_sends_keep_every_line(self):
+        """TEAM-REVIEW 1: PARALLEL senders at once keep each line whole."""
+        self.register("A", surface=CHILD_A)
+        for existing in (False, True):
+            box = self.team / "seats" / "A" / "MAILBOX.md"
+            if existing:
+                _ = box.write_text("", encoding="utf-8")
+            with ThreadPoolExecutor(PARALLEL) as pool:
+                results = list(pool.map(self.send_numbered, range(PARALLEL)))
+            text = box.read_text(encoding="utf-8")
+            whole = {
+                line.split("| ", 1)[1]
+                for line in text.splitlines()
+                if "| message-" in line and line.endswith(BODY)
+            }
+            assert len(whole) == PARALLEL, f"{len(whole)} whole lines of {PARALLEL}"
+            assert len(text.splitlines()) == PARALLEL
+            # No agent in the fake pane: every sender says its own line waits.
+            assert {result.returncode for result in results} == {1}
+            box.unlink()
+
+    def test_review_2_unverified_send_is_not_submitted(self):
+        """TEAM-REVIEW 2: stream refused, no transcript, empty box: exit 1."""
+        self.register("A", surface=CHILD_A)
+        self.answers["surface.input_state"] = {"state": "empty", "agent": True}
+        self.answers["events.stream"] = None
+        sent = self.cli("send", "A", "hello", seat="O")
+        assert sent.returncode == 1, sent.stdout
+        assert "UNSUBMITTED A: line 1:" in sent.stdout
+        assert "UNVERIFIED" in sent.stdout
+        stored = self.checkpoint("A")
+        assert set(stored) <= SCRIPT_KEYS
+        assert cast("dict[str, int]", stored["confirmed"])["lines"] == 0
+        assert stored["failures"] == 1
+        assert (self.team / "state" / "read-mark" / "A").read_text() == "0\n"
+
+    def test_review_3_wait_any_blocks_while_a_child_was_already_idle(self):
+        """TEAM-REVIEW 3: B idle from the start, C working: CHECK-IN; C done is news."""
+        self.register("B", parent="A", surface=CHILD_B)
+        self.register("C", parent="A", surface=CHILD_C)
+        rows = [
+            {"surface_id": CHILD_B, "state": "done"},
+            {"surface_id": CHILD_C, "state": "working"},
+        ]
+        self.answers["system.agent_status"] = {"surfaces": rows}
+        start = time.monotonic()
+        limit = str(WAIT_LIMIT_S)
+        waited = self.cli("wait", "--children", "any", "--timeout", limit, seat="A")
+        took = time.monotonic() - start
+        assert (
+            took >= WAIT_LIMIT_S - 0.5
+        ), f"returned after {took:.1f} s: {waited.stdout}"
+        assert waited.returncode == 3
+        assert waited.stdout.strip() == f"CHECK-IN after {limit} s: B done, C working"
+        rows[1]["state"] = "done"
+        start = time.monotonic()
+        news = self.cli("wait", "--children", "any", "--timeout", limit, seat="A")
+        assert news.stdout.strip() == "NEWS C done", news.stdout
+        assert time.monotonic() - start < WAIT_LIMIT_S - 1
+
+    def test_review_4_close_of_a_gone_pane_closes_the_seat(self):
+        """TEAM-REVIEW 4: surface.close refused as not found still closes the seat."""
+        self.register("A", surface=CHILD_A)
+        self.register("B", parent="A", surface=CHILD_B)
+        _ = (self.team / "seats/B/HANDOVER.md").write_text("done\n", encoding="utf-8")
+        self.answers["surface.close"] = None
+        self.panes((CHILD_A, "A"))
+        closed = self.cli("close", "B", seat="A")
+        assert closed.returncode == 0, closed.stdout + closed.stderr
+        assert "its pane was already gone" in closed.stdout
+        listed = self.cli("ls", "--json", seat="A").stdout
+        seats = [cast("dict[str, str]", row)["seat"] for row in json.loads(listed)]
+        assert seats == ["A"], listed
+
+    def test_review_5_unconfirmed_open_is_recorded_and_never_doubled(self):
+        """TEAM-REVIEW 5: NOT CONFIRMED records the pane; a second open is refused."""
+        brief = self.team / "briefs" / "R3.md"
+        _ = brief.write_text("brief", encoding="utf-8")
+        self.answers["surface.split"] = {
+            "surface_id": CHILD_C,
+            "surface_ref": "surface:42",
+        }
+        launch = {
+            "CMUX_CLAUDE_WRAPPER_SHIM": "/usr/bin/true",
+            "CMUX_WORKSPACE_ID": WORKSPACE,
+        }
+        first = self.cli("open", "R3", "--timeout", "1", seat="O", extra=launch)
+        assert first.returncode == 1, first.stdout + first.stderr
+        assert "NOT CONFIRMED R3 on surface:42" in first.stdout
+        assert "recorded as open" in first.stdout
+        registry = (self.team / "state" / "seats.tsv").read_text().splitlines()
+        assert [row.split("\t")[1:3] for row in registry] == [["R3", "open"]]
+        assert registry[0].split("\t")[4] == CHILD_C
+        second = self.cli("open", "R3", "--timeout", "1", seat="O", extra=launch)
+        assert second.returncode == 2
+        assert "R3: it already has a pane, surface:42" in second.stderr
+        assert self.methods().count("surface.split") == 1
+
+    def test_open_refuses_below_the_disk_floor_before_any_pane(self):
+        """The owner's disk rule: a raised floor out of reach refuses, nothing split."""
+        _ = (self.team / "briefs" / "NEW.md").write_text("brief", encoding="utf-8")
+        floor = self.config.read_text() + "open_min_free_disk_gib = 1000000\n"
+        _ = self.config.write_text(floor, encoding="utf-8")
+        launch = {
+            "CMUX_CLAUDE_WRAPPER_SHIM": "/usr/bin/true",
+            "CMUX_WORKSPACE_ID": WORKSPACE,
+        }
+        refused = self.cli("open", "NEW", seat="O", extra=launch)
+        assert refused.returncode == 2
+        assert "GiB of disk free, below the 1000000 GiB floor" in refused.stderr
+        mem = self.config.read_text().replace(
+            "open_floor_percent = 0", "open_floor_percent = 100"
+        )
+        _ = self.config.write_text(
+            mem.replace("open_min_free_disk_gib = 1000000\n", "")
+        )
+        memory = self.cli("open", "NEW", seat="O", extra=launch)
+        assert memory.returncode == 2
+        assert "it must be above 100 %" in memory.stderr
+        assert "surface.split" not in self.methods()
+
+    def test_review_6_after_cycle_and_untellable_seats_are_refused(self):
+        """TEAM-REVIEW 6: a cycle, a closed builder or a folderless one: spec exit 2."""
+        one = "builder=A checkers=B lander=- after=u2 one"
+        two = "builder=B checkers=A lander=- after=u1 two"
+        first = self.cli("ledger", "u1", "spec", "-", "-", one, seat="O")
+        assert first.returncode == 0, first.stderr
+        second = self.cli("ledger", "u2", "spec", "-", "-", two, seat="O")
+        assert second.returncode == 2
+        assert "after= makes a cycle u2 -> u1 -> u2" in second.stderr
+        self.register("B", parent="A", surface=CHILD_B)
+        registry = self.team / "state" / "seats.tsv"
+        closing = registry.read_text().replace("\topen\t", "\tclose\t")
+        with registry.open("a", encoding="utf-8") as book:
+            _ = book.write(closing)
+        before = self.ledger()
+        note = "builder=B checkers=A lander=- for a closed seat"
+        closed = self.cli("ledger", "u9", "spec", "-", "-", note, seat="O")
+        assert closed.returncode == 2
+        assert "B is a closed seat" in closed.stderr
+        nobody = "builder=ZED checkers=A lander=- for no folder"
+        folderless = self.cli("ledger", "u8", "spec", "-", "-", nobody, seat="O")
+        assert folderless.returncode == 2
+        assert "ZED has no seat folder" in folderless.stderr
+        assert self.ledger() == before
+
+    def test_review_7_close_refused_while_mail_is_undelivered(self):
+        """TEAM-REVIEW 7: an order B never received keeps B open."""
+        self.register("B", parent="A", surface=CHILD_B)
+        mailbox = "12:00:00Z from A | an order B never received\n"
+        _ = (self.team / "seats/B/MAILBOX.md").write_text(mailbox, encoding="utf-8")
+        (self.team / "state" / "read-mark").mkdir()
+        _ = (self.team / "state" / "read-mark" / "B").write_text("0\n")
+        time.sleep(1.1)
+        _ = (self.team / "seats/B/HANDOVER.md").write_text("done\n", encoding="utf-8")
+        self.panes((CHILD_A, "A"))
+        closed = self.cli("close", "B", seat="A")
+        assert closed.returncode == 2, closed.stdout
+        assert "mailbox line 1 not delivered yet" in closed.stderr
+        assert "surface.close" not in self.methods()
+
+    def test_review_8_lineage_needs_the_callers_pane(self):
+        """TEAM-REVIEW 8: a stranger naming the parent is refused; the parent passes."""
+        self.register("B", parent="A", surface=CHILD_B)
+        self.register("STRANGER", surface=CHILD_C)
+        _ = (self.team / "seats/B/HANDOVER.md").write_text("done\n", encoding="utf-8")
+        refused = self.cli("close", "B", seat="STRANGER")
+        assert refused.returncode == 2
+        unproven = self.cli("close", "B", seat="A")
+        assert unproven.returncode == 2
+        assert "TEAM_SEAT=A is not proven" in unproven.stderr
+        self.panes((CHILD_C, "STRANGER"))
+        posing = self.cli("close", "B", seat="A")
+        assert posing.returncode == 2
+        assert (
+            "TEAM_SEAT is A, but this command runs in STRANGER's pane" in posing.stderr
+        )
+        bare = self.cli("close", "B", seat="")
+        assert bare.returncode == 2
+        assert "B was opened by A, not by STRANGER" in bare.stderr
+        assert "surface.close" not in self.methods()
+        self.panes((CHILD_A, "A"))
+        allowed = self.cli("close", "B", seat="A")
+        assert allowed.returncode == 0, allowed.stdout + allowed.stderr
+
+    def test_review_10_stalled_unit_reads_as_given_and_wakes_once(self):
+        """TEAM-REVIEW 10: first=0.05 prints 0.05; watch tells builder and lead once."""
+        note = "builder=A checkers=B lander=- first=0.05 quick"
+        opened = self.cli("ledger", "u1", "spec", "-", "-", note, seat="LEAD-X")
+        assert opened.returncode == 0, opened.stderr
+        time.sleep(3.5)
+        idle = self.cli("idle")
+        assert "STALLED\tu1: not started 0." in idle.stdout, idle.stdout
+        assert "(first=0.05)" in idle.stdout
+        watch = self.cli("watch", seat="")
+        assert watch.returncode == 0, watch.stderr
+        told = [line for line in watch.stdout.splitlines() if "STALLED" in line]
+        assert len(told) == 2, watch.stdout
+        assert "told A:" in told[0]
+        assert "told LEAD-X:" in told[1]
+        for seat in ("A", "LEAD-X"):
+            box = (self.team / "seats" / seat / "MAILBOX.md").read_text()
+            assert box.count("from WATCH | STALLED u1:") == 1
+        again = self.cli("watch", seat="")
+        assert "STALLED" not in again.stdout
+
+    def test_a_proven_delivery_writes_the_scripts_checkpoint(self):
+        """One read mark: a submit proven by the transcript confirms the scripts' way.
+
+        The checkpoint holds only the keys scripts/notify_due.py loads, confirmed at the
+        mailbox's end (lines, inode, device, byte offset); read-mark exports the count;
+        a second delivery types nothing.
+        """
+        self.register("A", surface=CHILD_A)
+        box = self.team / "seats" / "A" / "MAILBOX.md"
+        _ = box.write_text("one\ntwo\n", encoding="utf-8")
+        transcript = self.tmp / "agent.jsonl"
+        _ = transcript.write_text("", encoding="utf-8")
+        record = {"sessionId": "s-1", "workspaceId": WORKSPACE, "surfaceId": CHILD_A}
+        record |= {"transcriptPath": str(transcript), "pid": os.getpid()}
+        record |= {"startedAt": time.time(), "updatedAt": time.time()}
+        store = {"version": 1, "sessions": {"s-1": record}}
+        _ = (self.tmp / "hooks.json").write_text(json.dumps(store), encoding="utf-8")
+        if self.server is not None:
+            self.server.transcript = transcript
+        self.answers["surface.input_state"] = {"state": "empty", "agent": True}
+        self.answers["events.stream"] = None
+        sent = self.cli("deliver", "A", seat="O")
+        assert sent.returncode == 0, sent.stdout + sent.stderr
+        assert "SUBMITTED A: lines 1-2: OK" in sent.stdout
+        stored = self.checkpoint("A")
+        assert set(stored) <= SCRIPT_KEYS
+        stat = box.stat()
+        expected = {"lines": 2, "inode": stat.st_ino, "device": stat.st_dev}
+        expected["offset"] = stat.st_size
+        assert stored["confirmed"] == expected
+        assert (stored["attempt"], stored["failures"]) == (None, 0)
+        assert (self.team / "state" / "read-mark" / "A").read_text() == "2\n"
+        pastes = [
+            sent for method, sent in self.requests() if method == "terminal.paste"
+        ]
+        typed = [str(sent["text"]) for sent in pastes]
+        assert typed == [f"You are A. Read lines 1 through 2 of {box}. {typed[0][-9:]}"]
+        again = self.cli("deliver", "A", seat="O")
+        assert "NOTHING NEW A: 2 mailbox lines, all delivered" in again.stdout
+        assert self.methods().count("terminal.paste") == 1
+
+    def test_watch_types_no_waiting_mail(self):
+        """No typed sweep (lead, 16:08Z): an idle seat's waiting lines are left."""
+        self.register("B", surface=CHILD_B)
+        _ = (self.team / "seats" / "B" / "MAILBOX.md").write_text("order\n")
+        rows = [{"surface_id": CHILD_B, "state": "done"}]
+        self.answers["system.agent_status"] = {"surfaces": rows}
+        self.answers["surface.input_state"] = {"state": "empty", "agent": True}
+        watched = self.cli("watch", seat="")
+        assert watched.returncode == 0, watched.stderr
+        assert watched.stdout.strip() == ""
+        assert "terminal.paste" not in self.methods()
 
     @staticmethod
     def read(path: Path) -> str:

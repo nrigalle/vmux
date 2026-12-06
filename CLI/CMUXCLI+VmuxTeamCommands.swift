@@ -15,7 +15,9 @@ import Foundation
 // - One delivery path: every message is a mailbox line; `deliver` types one line pointing at
 //   the lines not delivered yet and moves the seat's read mark only when the agent's own submit
 //   event (or its transcript when the event stream is refused) proves it: the guaranteed paste
-//   of `cmux paste --submit`. `send` = mailbox line + deliver; ledger wakes run deliver.
+//   of `cmux paste --submit`. `send` = mailbox line + deliver; ledger wakes run deliver. The
+//   read mark is the team scripts' own (see CMUXCLI+VmuxTeamDelivery.swift), so the scripts and
+//   the commands never type a line twice.
 // - Every refusal is named and leaves nothing written. Exit 0 done, 1 not done, 2 refused.
 
 /// A team's files, from its `team.toml`.
@@ -36,20 +38,24 @@ struct VmuxTeamFiles {
 
     /// A seat's own folder (`seats/<SEAT>`).
     func seatFolder(_ seat: String) -> String { folder + "/seats/" + seat }
-    /// A seat's mailbox and its read mark (lines delivered).
+    /// A seat's mailbox.
     func mailbox(_ seat: String) -> String { seatFolder(seat) + "/MAILBOX.md" }
-    func deliveredMark(_ seat: String) -> String { seatFolder(seat) + "/.delivered" }
+    /// The seat's read mark, shared with the team scripts: the delivery lock, the checkpoint
+    /// (confirmed position) and its exported line count.
+    func seatLock(_ seat: String) -> String { state + "/ping-locks/" + seat }
+    func checkpoint(_ seat: String) -> String { state + "/ping-locks/" + seat + ".json" }
+    func readMark(_ seat: String) -> String { state + "/read-mark/" + seat }
 }
 
 extension CMUXCLI {
     /// Options of the team commands that take a value.
-    static let vmuxTeamValueOptions: Set<String> = ["--config", "--folder", "--role", "--model", "--brief", "--workspace", "--minutes", "--timeout", "--children"]
+    static let vmuxTeamValueOptions: Set<String> = ["--config", "--folder", "--role", "--model", "--brief", "--workspace", "--minutes", "--timeout", "--children", "--every"]
     /// Options of the team commands that take no value.
     static let vmuxTeamFlags: Set<String> = ["--if-idle", "--wait", "--json"]
     /// The verbs `runVmuxTeamManagement` handles.
-    static let vmuxTeamVerbs: Set<String> = ["open", "send", "deliver", "ledger", "idle", "ls", "wait", "close"]
+    static let vmuxTeamVerbs: Set<String> = ["open", "send", "deliver", "ledger", "idle", "ls", "wait", "close", "watch"]
 
-    /// Handles `cmux team open|send|deliver|ledger|idle|close`; false for any other verb.
+    /// Handles `cmux team open|send|deliver|ledger|idle|ls|wait|close|watch`; false for any other verb.
     func runVmuxTeamManagement(commandArgs: [String], client: SocketClient, jsonOutput: Bool = false) throws -> Bool {
         guard let verb = commandArgs.first, Self.vmuxTeamVerbs.contains(verb) else { return false }
         let args = Array(commandArgs.dropFirst())
@@ -63,6 +69,7 @@ extension CMUXCLI {
         case "ledger": try runVmuxTeamLedger(words: words, files: files, client: client)
         case "idle": try runVmuxTeamIdle(args: args, files: files, client: client)
         case "ls": try runVmuxTeamIdle(args: args, files: files, client: client, json: jsonOutput || args.contains("--json"))
+        case "watch": try runVmuxTeamWatch(args: args, files: files, client: client)
         default: try runVmuxTeamClose(words: words, files: files, client: client)
         }
         return true
@@ -139,32 +146,18 @@ extension CMUXCLI {
         return (seat.workspaceID, seat.surfaceID)
     }
 
-    /// Appends text to a file, creating it; false when it cannot be written.
-    @discardableResult
-    static func vmuxTeamAppend(_ text: String, to path: String) -> Bool {
-        let manager = FileManager.default
-        try? manager.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        if !manager.fileExists(atPath: path) { return manager.createFile(atPath: path, contents: Data(text.utf8)) }
-        guard let handle = FileHandle(forWritingAtPath: path) else { return false }
-        defer { try? handle.close() }
-        do {
-            _ = try handle.seekToEnd()
-            try handle.write(contentsOf: Data(text.utf8))
-            return true
-        } catch {
-            return false
-        }
-    }
-
     /// `cmux team idle-gate`, the Stop hook of a team seat (the wrapper adds it only for a pane
-    /// launched with `TEAM_SEAT`): prints Claude's `decision: block` with the reason when the
-    /// seat builds an open unit with no staged or held event, once per unit (the unit is then
-    /// written to `seats/<SEAT>/.idle-gated`); else `{}`. Never fails the hook: any missing fact
-    /// lets the stop through. Reads two small files; no app socket.
+    /// launched with `TEAM_SEAT` and `CMUX_TEAM_IDLE_GATE=1`): prints Claude's `decision: block`
+    /// with the reason when the seat builds an open unit with no staged or held event, once per
+    /// unit (the unit is then written to `seats/<SEAT>/.idle-gated`); else `{}`. Off unless the
+    /// team opted in (`CMUX_TEAM_IDLE_GATE=1`, or `[watch] idle_gate = true` in its team file):
+    /// a running team that did neither sees no change (lead decision on TEAM-REVIEW finding 9).
+    /// Never fails the hook: any missing fact lets the stop through. Reads two small files.
     func runVmuxTeamIdleGate(args: [String]) {
         defer { fflush(stdout) }
-        guard let seat = ProcessInfo.processInfo.environment["TEAM_SEAT"], VmuxLedger.isSeatName(seat),
-              let files = try? vmuxTeamFiles(args), let (_, ledger) = try? Self.vmuxTeamLedger(files) else {
+        let env = ProcessInfo.processInfo.environment
+        guard let seat = env["TEAM_SEAT"], VmuxLedger.isSeatName(seat), let files = try? vmuxTeamFiles(args),
+              env["CMUX_TEAM_IDLE_GATE"] == "1" || files.config.idleGate, let (_, ledger) = try? Self.vmuxTeamLedger(files) else {
             print("{}")
             return
         }

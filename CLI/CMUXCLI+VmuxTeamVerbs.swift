@@ -14,8 +14,11 @@ extension CMUXCLI {
     /// a split pane in the team's workspace, the model given (else the role's in the optional
     /// `[models]`, else `[models] default`, else `opus`), the team account rule, the wrapper shim,
     /// the brief as first message; confirmed when the seat's own transcript holds the brief. The
-    /// caller (`TEAM_SEAT`) is recorded as its parent. Cost: one split, one respawn, then a poll
-    /// of the hook store every 0.5 s until the brief shows.
+    /// caller (its pane's seat, else `TEAM_SEAT`) is recorded as its parent. Refused before any
+    /// pane below 15 GiB free disk or the team's free-memory floor (``vmuxTeamOpenGate(files:)``).
+    /// A seat whose brief is not confirmed is still recorded (its pane runs an agent), so a
+    /// second open is refused instead of starting another (TEAM-REVIEW finding 5). Cost: one
+    /// split, one respawn, then a poll of the hook store every 0.5 s until the brief shows.
     func runVmuxTeamOpen(words: [String], args: [String], files: VmuxTeamFiles, client: SocketClient) throws {
         let env = ProcessInfo.processInfo.environment
         guard let seat = words.first, VmuxLedger.isSeatName(seat) else { Self.vmuxTeamRefuse("open: usage cmux team open <SEAT> [--model <m> | --role <role>] [--brief <file>]") }
@@ -36,6 +39,8 @@ extension CMUXCLI {
         if let open = Self.vmuxTeamSeats(files)[seat], (try? client.sendV2(method: "surface.input_state", params: ["surface_id": Self.vmuxTeamTarget(open).surface])) != nil {
             Self.vmuxTeamRefuse("open \(seat): it already has a pane, \(open.surfaceRef)")
         }
+        if let why = Self.vmuxTeamOpenGate(files: files) { Self.vmuxTeamRefuse("open \(seat): \(why)") }
+        let parent = vmuxTeamCaller(seats: Self.vmuxTeamSeats(files), client: client).seat.flatMap { VmuxLedger.isSeatName($0) ? $0 : nil } ?? VmuxLedger.none
         let account = try vmuxTeamAccount(seat: seat, model: model, files: files)
         guard let workspace = try vmuxTeamWorkspace(args: args, files: files, client: client) else {
             Self.vmuxTeamRefuse("open \(seat): the team's workspace is not open (name \(files.config.name ?? "unset"))")
@@ -60,24 +65,65 @@ extension CMUXCLI {
         let rules = files.folder + "/CLAUDE.md"
         let prompt = VmuxTeamLaunch.prompt(seat: seat, brief: brief, rules: FileManager.default.fileExists(atPath: rules) ? rules : nil, mailbox: files.mailbox(seat))
         let teamBin = files.folder + "/scripts/team-bin"
+        let idleGate = files.config.idleGate || env["CMUX_TEAM_IDLE_GATE"] == "1"
         let command = VmuxTeamLaunch.startCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, account: account,
-                                                  teamBin: FileManager.default.fileExists(atPath: teamBin) ? teamBin : nil)
+                                                  teamBin: FileManager.default.fileExists(atPath: teamBin) ? teamBin : nil, idleGate: idleGate)
         let launchedAt = Date().timeIntervalSince1970
         _ = try client.sendV2(method: "surface.respawn", params: ["workspace_id": workspace, "surface_id": surface, "command": command, "focus": false])
         guard let record = Self.vmuxTeamAwaitBrief(surface: surface, prompt: prompt, since: launchedAt, wait: Double(optionValue(args, name: "--timeout") ?? "") ?? Self.vmuxTeamLaunchWait) else {
-            print("NOT CONFIRMED \(seat) on \(ref): its transcript does not hold the brief after the wait; the pane stays for a look, nothing recorded")
+            // The pane may well run the seat's agent: record it, so it is listed, closable, and
+            // never doubled by a second open; its mailbox stays unmarked (nothing proven read).
+            let live = Self.claudeSessionRecord(surfaceId: surface)
+            var entry = VmuxTeamSeat(seat: seat, workspaceID: workspace, surfaceID: surface, surfaceRef: ref, stableSurfaceID: live?.stableSurfaceId ?? VmuxLedger.none,
+                                     role: role, model: model, account: account?.id ?? VmuxLedger.none, session: live?.sessionId ?? VmuxLedger.none, openedAt: VmuxTeamSeats.stamp())
+            entry.parent = parent
+            Self.vmuxTeamAppend(entry.row(event: "open", when: entry.openedAt), to: files.registry)
+            print("NOT CONFIRMED \(seat) on \(ref): its transcript does not hold the brief after the wait; recorded as open (close it with cmux team close \(seat) once looked at)")
             Darwin.exit(1)
         }
         let process = Self.claudeSessionProcess(record)
         let real = process?.environment?[ClaudeAccountStore.chosenVariable] ?? account?.id ?? "-"
         var entry = VmuxTeamSeat(seat: seat, workspaceID: record.workspaceId, surfaceID: record.surfaceId, surfaceRef: ref, stableSurfaceID: record.stableSurfaceId ?? VmuxLedger.none,
                                  role: role, model: model, account: real, session: record.sessionId, openedAt: VmuxTeamSeats.stamp())
-        entry.parent = env["TEAM_SEAT"].flatMap { VmuxLedger.isSeatName($0) ? $0 : nil } ?? VmuxLedger.none
+        entry.parent = parent
         // The mailbox starts delivered: the brief already went in as the first message.
-        _ = try? "\(VmuxTeamMailbox.lineCount((try? String(contentsOfFile: files.mailbox(seat), encoding: .utf8)) ?? ""))\n".write(toFile: files.deliveredMark(seat), atomically: true, encoding: .utf8)
+        Self.vmuxTeamMarkAllRead(seat: seat, files: files)
         Self.vmuxTeamAppend(entry.row(event: "open", when: entry.openedAt), to: files.registry)
         let repicked = account.map { $0.id != real } == true ? ", the rotation repicked \(account?.id ?? "-") to \(real)" : ""
         print("OPENED \(seat) on \(ref) (claude \(model), account \(real), session \(record.sessionId)\(repicked))")
+    }
+
+    /// Why a new seat may not open now (the owner's disk floor, the team's memory floor), or nil.
+    /// Memory as the team scripts' `mem_gate.sh` reads it: `memory_pressure`'s free percentage
+    /// now and, when the team keeps `state/mem-trend.tsv`, each of its last readings.
+    static func vmuxTeamOpenGate(files: VmuxTeamFiles) -> String? {
+        var disk = statfs()
+        let freeGiB = statfs(files.folder, &disk) == 0 ? Double(disk.f_bavail) * Double(disk.f_bsize) / 1_073_741_824 : nil
+        let trendPath = files.state + "/mem-trend.tsv"
+        var trend: [Int]? = []
+        if FileManager.default.fileExists(atPath: trendPath) {
+            trend = (try? String(contentsOfFile: trendPath, encoding: .utf8)).map { text in
+                text.split(separator: "\n").suffix(files.config.memoryReadings).compactMap { row in
+                    row.split(separator: "\t", omittingEmptySubsequences: false).dropFirst().first.flatMap { Double($0) }.map { Int($0) }
+                }
+            }
+        }
+        return VmuxTeamLaunch.openRefusal(liveFree: vmuxTeamFreeMemoryPercent(), trend: trend, memoryFloor: files.config.memoryFloor,
+                                          freeDiskGiB: freeGiB, diskFloorGiB: files.config.diskFloorGiB)
+    }
+
+    /// The machine's free memory, whole percent, from `/usr/bin/memory_pressure` (a few ms).
+    static func vmuxTeamFreeMemoryPercent() -> Int? {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/memory_pressure")
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        guard let line = text.split(separator: "\n").first(where: { $0.contains("free percentage") }) else { return nil }
+        return Int(line.split(separator: " ").last?.trimmingCharacters(in: CharacterSet(charactersIn: "%")) ?? "")
     }
 
     /// The account for a new seat by the team rule, or nil when the pool is off or empty (the
@@ -124,8 +170,10 @@ extension CMUXCLI {
     // MARK: send and deliver
 
     /// `cmux team send <SEAT> <text> [--if-idle] [--wait]`: appends `<time> from <caller> | <text>`
-    /// to the seat's mailbox, then delivers (``vmuxTeamDeliver(seat:files:client:)``). Exit 0 only
-    /// when the seat's agent proved the delivery; else the line waits in the mailbox. `--if-idle`
+    /// to the seat's mailbox, then delivers (``vmuxTeamDeliver(seat:files:client:wait:)``). Exit 0
+    /// only when the seat's agent proved the delivery of this line: by this delivery, or by one
+    /// that ran at the same time and covered it (the read mark passed its line); else the line
+    /// waits in the mailbox. `--if-idle`
     /// delivers only when the seat's turn has ended (else DEFERRED, exit 3); `--wait` then waits
     /// for the turn the message started to end (else STILL WORKING at `--timeout`, exit 3).
     func runVmuxTeamSend(words: [String], args: [String], files: VmuxTeamFiles, client: SocketClient) {
@@ -135,7 +183,7 @@ extension CMUXCLI {
         guard FileManager.default.fileExists(atPath: files.seatFolder(seat)) else { Self.vmuxTeamFail(seat, "no seat folder \(files.seatFolder(seat)); nothing written") }
         let from = ProcessInfo.processInfo.environment["TEAM_SEAT"].flatMap { $0.isEmpty ? nil : $0 } ?? VmuxLedger.none
         let stamp = VmuxTeamSeats.stamp()
-        guard Self.vmuxTeamAppend("\(stamp.dropFirst(11)) from \(from) | \(text)\n", to: files.mailbox(seat)) else { Self.vmuxTeamFail(seat, "cannot write \(files.mailbox(seat))") }
+        guard let number = Self.vmuxTeamAppendLine("\(stamp.dropFirst(11)) from \(from) | \(text)\n", to: files.mailbox(seat)) else { Self.vmuxTeamFail(seat, "cannot write \(files.mailbox(seat))") }
         let entry = Self.vmuxTeamSeats(files)[seat]
         if args.contains("--if-idle"), let entry {
             let state = Self.vmuxTeamAppStates(client: client)[Self.vmuxTeamTarget(entry).surface.uppercased()] ?? "stopped"
@@ -145,10 +193,16 @@ extension CMUXCLI {
                 Darwin.exit(3)
             }
         }
-        let result = vmuxTeamDeliver(seat: seat, files: files, client: client)
-        print("\(stamp) \(result.word) \(seat): \(result.detail)")
+        guard let result = vmuxTeamDeliver(seat: seat, files: files, client: client) else { Self.vmuxTeamFail(seat, "cannot take the delivery lock; line \(number) waits") }
+        if result.word == "SUBMITTED" || result.mark >= number {
+            let how = result.word == "SUBMITTED" ? result.detail : "line \(number) went with another delivery (read mark \(result.mark))"
+            print("\(stamp) SUBMITTED \(seat): \(how)")
+        } else {
+            print("\(stamp) UNSUBMITTED \(seat): line \(number): \(result.detail)")
+            fflush(stdout)
+            Darwin.exit(1)
+        }
         fflush(stdout)
-        if result.word != "SUBMITTED" { Darwin.exit(1) }
         guard args.contains("--wait"), let entry else { return }
         let surface = Self.vmuxTeamTarget(entry).surface.uppercased()
         let started = Date()
@@ -182,9 +236,12 @@ extension CMUXCLI {
 
     /// `cmux team wait [--children any|all|<SEAT>] [--timeout <s>]`: blocks until a child of the
     /// caller (a seat whose parent is `TEAM_SEAT`; every seat when the caller has no seat name)
-    /// has news. `any`: one child leaves `working` (ended, blocked, stopped) or the caller's own
-    /// mailbox grows; `all`: no child is working; `<SEAT>`: that seat is not working. The timeout
-    /// is a check-in: CHECK-IN with every child's state, exit 3. One app read a second.
+    /// has news. `any`: one child leaves `working` (ended, blocked, stopped) after it was seen
+    /// working, or the caller's own mailbox grows; `all`: no child is working; `<SEAT>`: that
+    /// seat is not working. A child already idle when the wait starts is no news (TEAM-REVIEW
+    /// finding 3); what each child was when the caller's last wait ended is kept in
+    /// `state/wait-seen/<caller>`, so a child that ended between two waits is news at once. The
+    /// timeout is a check-in: CHECK-IN with every child's state, exit 3. One app read a second.
     func runVmuxTeamWait(args: [String], files: VmuxTeamFiles, client: SocketClient) throws {
         let caller = ProcessInfo.processInfo.environment["TEAM_SEAT"].flatMap { $0.isEmpty ? nil : $0 }
         let mode = optionValue(args, name: "--children") ?? "any"
@@ -201,92 +258,44 @@ extension CMUXCLI {
         let startLines = lines()
         let limit = Double(optionValue(args, name: "--timeout") ?? "") ?? 600
         let started = Date()
-        var before: [String: String]?
+        let seenPath = files.state + "/wait-seen/" + (caller ?? "-")
+        var before: [String: String] = [:]
+        for row in ((try? String(contentsOfFile: seenPath, encoding: .utf8)) ?? "").split(separator: "\n") {
+            let cells = row.split(separator: "\t").map(String.init)
+            if cells.count == 2, children.contains(cells[0]) { before[cells[0]] = cells[1] }
+        }
+        var now: [String: String] = [:]
+        // Ends the wait: keeps what each child is now for the caller's next wait.
+        let finish: (String, Int32) -> Never = { line, code in
+            Self.vmuxTeamPublish(Data(children.map { "\($0)\t\(now[$0] ?? "stopped")\n" }.joined().utf8), to: seenPath)
+            print(line)
+            fflush(stdout)
+            Darwin.exit(code)
+        }
         repeat {
             let app = Self.vmuxTeamAppStates(client: client)
-            let now = Dictionary(uniqueKeysWithValues: children.map { ($0, app[surfaces[$0]!] ?? "stopped") })
+            now = Dictionary(uniqueKeysWithValues: children.map { ($0, app[surfaces[$0]!] ?? "stopped") })
             switch mode {
             case "any":
-                if let seat = children.first(where: { now[$0] != "working" && (before?[$0] ?? "working") == "working" }) {
-                    print("NEWS \(seat) \(now[seat]!)")
-                    return
-                }
-                if lines() > startLines {
-                    print("MAIL \(caller ?? "-"): \(lines() - startLines) new mailbox lines")
-                    return
-                }
+                if let seat = children.first(where: { now[$0] != "working" && before[$0] == "working" }) { finish("NEWS \(seat) \(now[seat]!)", 0) }
+                if lines() > startLines { finish("MAIL \(caller ?? "-"): \(lines() - startLines) new mailbox lines", 0) }
             default:
-                if !now.values.contains("working") {
-                    print("NEWS " + children.map { "\($0) \(now[$0]!)" }.joined(separator: ", "))
-                    return
-                }
+                if !now.values.contains("working") { finish("NEWS " + children.map { "\($0) \(now[$0]!)" }.joined(separator: ", "), 0) }
             }
-            before = before ?? now
+            before = now
             Thread.sleep(forTimeInterval: 1)
         } while Date().timeIntervalSince(started) < limit
-        let app = Self.vmuxTeamAppStates(client: client)
-        print("CHECK-IN after \(Int(limit)) s: " + children.map { "\($0) \(app[surfaces[$0]!] ?? "stopped")" }.joined(separator: ", "))
-        fflush(stdout)
-        Darwin.exit(3)
+        finish("CHECK-IN after \(Int(limit)) s: " + children.map { "\($0) \(now[$0] ?? "stopped")" }.joined(separator: ", "), 3)
     }
 
     /// `cmux team deliver <SEAT>`: delivers the seat's undelivered mailbox lines; exit 0 when
     /// they were proven submitted or there were none, 1 otherwise.
     func runVmuxTeamDeliverCommand(words: [String], files: VmuxTeamFiles, client: SocketClient) {
         guard let seat = words.first else { Self.vmuxTeamFail("?", "usage cmux team deliver <SEAT>") }
-        let result = vmuxTeamDeliver(seat: seat, files: files, client: client)
+        guard let result = vmuxTeamDeliver(seat: seat, files: files, client: client) else { Self.vmuxTeamFail(seat, "cannot take the delivery lock") }
         print("\(VmuxTeamSeats.stamp()) \(result.word) \(seat): \(result.detail)")
         fflush(stdout)
         if result.word == "UNSUBMITTED" { Darwin.exit(1) }
-    }
-
-    /// Under the seat's delivery lock: the lines past its read mark are pointed at by one typed
-    /// line; the mark moves to the last of them only when that line is proven submitted. So
-    /// two deliveries never type the same lines, and a failed one leaves them pending.
-    /// `NOTHING NEW`, `SUBMITTED` or `UNSUBMITTED`, with the detail.
-    func vmuxTeamDeliver(seat: String, files: VmuxTeamFiles, client: SocketClient) -> (word: String, detail: String) {
-        guard FileManager.default.fileExists(atPath: files.seatFolder(seat)) else { return ("UNSUBMITTED", "no seat folder \(files.seatFolder(seat))") }
-        let lock = open(files.seatFolder(seat) + "/.deliver.lock", O_CREAT | O_RDWR, 0o644)
-        guard lock >= 0 else { return ("UNSUBMITTED", "cannot open the delivery lock") }
-        defer { close(lock) }
-        flock(lock, LOCK_EX)
-        defer { flock(lock, LOCK_UN) }
-        let count = VmuxTeamMailbox.lineCount((try? String(contentsOfFile: files.mailbox(seat), encoding: .utf8)) ?? "")
-        let delivered = VmuxTeamMailbox.mark(try? String(contentsOfFile: files.deliveredMark(seat), encoding: .utf8))
-        guard let lines = VmuxTeamMailbox.pending(lineCount: count, delivered: delivered) else { return ("NOTHING NEW", "\(count) mailbox lines, all delivered") }
-        guard let entry = Self.vmuxTeamSeats(files)[seat] else { return ("UNSUBMITTED", "not an open seat of this team; lines \(lines.lowerBound)-\(lines.upperBound) wait in its mailbox") }
-        let tag = "t" + String(UUID().uuidString.lowercased().prefix(6))
-        let typed = VmuxTeamMailbox.deliveryLine(seat: seat, mailbox: files.mailbox(seat), lines: lines, tag: tag)
-        let result = vmuxTeamType(typed, entry: entry, client: client)
-        guard result.submitted else { return ("UNSUBMITTED", "\(result.detail); lines \(lines.lowerBound)-\(lines.upperBound) wait in its mailbox") }
-        guard (try? "\(lines.upperBound)\n".write(toFile: files.deliveredMark(seat), atomically: true, encoding: .utf8)) != nil else {
-            return ("SUBMITTED", "\(result.detail); but the read mark could not be written")
-        }
-        return ("SUBMITTED", "lines \(lines.lowerBound)-\(lines.upperBound): \(result.detail)")
-    }
-
-    /// Types one line into the seat's agent pane, presses Enter apart, and waits for the agent's
-    /// own submit event (or its transcript when the event stream is refused): the guaranteed
-    /// paste of `cmux paste --submit`. Nothing is typed into a pane with no agent, a draft or a
-    /// dialog.
-    func vmuxTeamType(_ text: String, entry: VmuxTeamSeat, client: SocketClient) -> (submitted: Bool, detail: String) {
-        let (workspace, surface) = Self.vmuxTeamTarget(entry)
-        let scan = ForegroundAgentScan.snapshot(appTerminals: appTerminalNames(client: client))
-        let pane = preparedPane(params: ["workspace_id": workspace, "surface_id": surface], handle: entry.surfaceRef, scan: scan, client: client)
-        guard pane.verdict.isAgent else { return (false, "no agent runs in its pane \(entry.surfaceRef); nothing typed") }
-        do { try refuseOverDraftOrDialog(pane, kind: .text, command: "team send", client: client) } catch { return (false, "\(error); nothing typed") }
-        var cursor: Int64?
-        var streamError: String?
-        do { cursor = try readSubmitEvents(after: nil, client: client).latest } catch { streamError = Self.oneLine(error) }
-        let sentAt = Date().timeIntervalSince1970
-        do {
-            _ = try client.sendV2(method: "terminal.paste", params: ["workspace_id": workspace, "surface_id": surface, "text": text, "submit_key": "none"])
-        } catch {
-            return (false, "the paste failed: \(error)")
-        }
-        pane.typedAt = Date()
-        awaitGuaranteedSubmits([pane], text: text, sentAt: sentAt, cursor: cursor, streamError: streamError, client: client)
-        return (!pane.failed && pane.line != nil, pane.line ?? "no result")
     }
 
     /// Prints `UNSUBMITTED <seat>: <why>` and exits 1.
@@ -300,8 +309,11 @@ extension CMUXCLI {
 
     /// `cmux team ledger <unit> <event> [hash] [proof] [note...]` appends one event of the
     /// caller's seat (`TEAM_SEAT`) under the ledger lock, after the rules accept it; each seat it
-    /// hands to gets the order in its mailbox and a detached `cmux team send` (outcome in
-    /// `state/team-wakes.log`). `cmux team ledger show` prints the open units.
+    /// hands to gets the order in its mailbox and a detached `cmux team deliver` (outcome in
+    /// `state/team-wakes.log`). A spec that hands the unit to a seat with no folder, or to a
+    /// closed seat, is refused (TEAM-REVIEW finding 6: nobody would ever move it); a later event
+    /// whose next seat cannot be told is logged, says NOT TOLD and exits 1.
+    /// `cmux team ledger show` prints the open units.
     func runVmuxTeamLedger(words: [String], files: VmuxTeamFiles, client: SocketClient) throws {
         if words.first == "show" || words.first == "ready" {
             let (_, ledger) = try Self.vmuxTeamLedger(files)
@@ -321,19 +333,34 @@ extension CMUXCLI {
         }
         let note = words.count > 4 ? words[4...].joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ") : VmuxLedger.none
         let line = VmuxLedgerLine(when: VmuxTeamSeats.stamp(), unit: words[0], seat: seat, event: words[1], digest: field(2), proof: field(3), note: note.isEmpty ? VmuxLedger.none : note)
+        let closed = VmuxTeamSeats.closed(registry: (try? String(contentsOfFile: files.registry, encoding: .utf8)) ?? "")
+        let untellable: (String) -> String? = { name in
+            if !FileManager.default.fileExists(atPath: files.seatFolder(name)) { return "\(name) has no seat folder (\(files.seatFolder(name)))" }
+            return closed.contains(name) ? "\(name) is a closed seat (open it again first)" : nil
+        }
+        if line.event == "spec", let (_, ledger) = try? Self.vmuxTeamLedger(files),
+           let flaw = ledger.specSeats(line).lazy.compactMap(untellable).first {
+            Self.vmuxTeamRefuse("\(line.unit) spec: \(flaw): nobody would move the unit")
+        }
         let orders = try Self.vmuxTeamRecord(line, files: files)
         var told: [String] = []
+        var missed: [String] = []
         for order in orders {
             let mail = "\(String(line.when.dropFirst(11))) from \(seat) | LEDGER \(order.text) | \(line.proof)\n"
-            guard FileManager.default.fileExists(atPath: files.seatFolder(order.seat)), Self.vmuxTeamAppend(mail, to: files.mailbox(order.seat)) else {
-                FileHandle.standardError.write(Data("NOT TOLD: \(order.seat) has no seat folder\n".utf8))
-                Self.vmuxTeamAppend("\(line.when) NOT TOLD \(order.seat) \(line.unit) \(line.event): no seat folder\n", to: files.wakeLog)
+            if let why = untellable(order.seat) ?? (Self.vmuxTeamAppend(mail, to: files.mailbox(order.seat)) ? nil : "cannot write its mailbox") {
+                Self.vmuxTeamAppend("\(line.when) NOT TOLD \(order.seat) \(line.unit) \(line.event): \(why)\n", to: files.wakeLog)
+                missed.append("\(order.seat) (\(why))")
                 continue
             }
             vmuxTeamWake(seat: order.seat, files: files, client: client)
             told.append(order.seat)
         }
         print("LOGGED \(line.unit) \(line.event) \(line.digest); told: \(told.isEmpty ? "nobody" : told.joined(separator: ", "))")
+        if !missed.isEmpty {
+            print("NOT TOLD: " + missed.joined(separator: ", "))
+            fflush(stdout)
+            Darwin.exit(1)
+        }
     }
 
     /// Judges and appends one line under `state/ledger.lock`; the orders it hands out. Exits 2
@@ -461,25 +488,38 @@ extension CMUXCLI {
     // MARK: close
 
     /// `cmux team close <SEAT>`: closes the seat's pane once its HANDOVER.md is newer than its
-    /// last ledger event and no open unit is built by it or waits on it; else refused, exit 2.
+    /// last ledger event, no open unit is built by it or waits on it, and no mailbox line waits
+    /// undelivered; else refused, exit 2. A seat opened by another seat is closed only from that
+    /// seat's lineage, the caller proven by its pane (``vmuxTeamCaller(seats:client:)``). A pane
+    /// already gone still closes the seat in the registry (TEAM-REVIEW finding 4).
     func runVmuxTeamClose(words: [String], files: VmuxTeamFiles, client: SocketClient) throws {
         guard let seat = words.first else { Self.vmuxTeamRefuse("close: usage cmux team close <SEAT>") }
         let seats = Self.vmuxTeamSeats(files)
         guard let entry = seats[seat] else { Self.vmuxTeamRefuse("close \(seat): not an open seat of this team") }
-        let caller = ProcessInfo.processInfo.environment["TEAM_SEAT"]
-        if let flaw = VmuxTeamSeats.controlRefusal(caller: caller, seat: seat, seats: seats) {
-            Self.vmuxTeamAppend("\(VmuxTeamSeats.stamp()) REFUSED close \(seat) by \(caller ?? "-"): \(flaw)\n", to: files.state + "/team-refusals.log")
-            Self.vmuxTeamRefuse("close \(seat): \(flaw)")
+        if entry.parent != VmuxLedger.none {
+            let caller = vmuxTeamCaller(seats: seats, client: client)
+            let flaw = caller.seat.flatMap { name in caller.proven ? nil : "TEAM_SEAT=\(name) is not proven: this command does not run in a pane registered to \(name) or titled \(name)" }
+                ?? VmuxTeamSeats.controlRefusal(caller: caller.seat, seat: seat, seats: seats)
+            if let flaw {
+                Self.vmuxTeamAppend("\(VmuxTeamSeats.stamp()) REFUSED close \(seat) by \(caller.seat ?? "-"): \(flaw)\n", to: files.state + "/team-refusals.log")
+                Self.vmuxTeamRefuse("close \(seat): \(flaw)")
+            }
         }
         let handover = files.seatFolder(seat) + "/HANDOVER.md"
         let attributes = try? FileManager.default.attributesOfItem(atPath: handover)
         let facts = attributes.map { (size: ($0[.size] as? NSNumber)?.uint64Value ?? 0, modified: ($0[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) }
         let (lines, ledger) = try Self.vmuxTeamLedger(files)
-        if let flaw = VmuxTeamSeats.closeRefusal(seat: seat, lines: lines, ledger: ledger, handover: facts) { Self.vmuxTeamRefuse(flaw) }
+        let undelivered = Self.vmuxTeamMailState(seat: seat, files: files).pending
+        if let flaw = VmuxTeamSeats.closeRefusal(seat: seat, lines: lines, ledger: ledger, handover: facts, undelivered: undelivered) { Self.vmuxTeamRefuse(flaw) }
         let (workspace, surface) = Self.vmuxTeamTarget(entry)
         // The guard above is the confirmation: the seat's agent still runs, so the app asks for force.
-        _ = try client.sendV2(method: "surface.close", params: ["workspace_id": workspace, "surface_id": surface, "force": true])
+        var gone = ""
+        do {
+            _ = try client.sendV2(method: "surface.close", params: ["workspace_id": workspace, "surface_id": surface, "force": true])
+        } catch where "\(error)".contains("not_found") {
+            gone = "; its pane was already gone"
+        }
         Self.vmuxTeamAppend(entry.row(event: "close", when: VmuxTeamSeats.stamp()), to: files.registry)
-        print("CLOSED \(seat) (\(entry.surfaceRef))")
+        print("CLOSED \(seat) (\(entry.surfaceRef)\(gone))")
     }
 }

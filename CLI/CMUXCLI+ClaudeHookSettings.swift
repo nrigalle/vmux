@@ -54,11 +54,14 @@ extension CMUXCLI {
             isAsync: true,
             isAsyncRewake: true
         )
-        // A team seat (`TEAM_SEAT` names a seat, as `cmux team open` sets it) also gets the idle
-        // gate first: a synchronous Stop hook that refuses the stop once while the seat builds an
-        // open unit with no staged or held event. Other sessions get no extra hook. The wrapper's
-        // copy (cmux_claude_build_standard_hook_settings) adds the same bytes on the same test.
-        if let seat = ProcessInfo.processInfo.environment["TEAM_SEAT"], VmuxLedger.isSeatName(seat) {
+        // A team seat whose team opted in (`TEAM_SEAT` names a seat and `CMUX_TEAM_IDLE_GATE=1`,
+        // as `cmux team open` exports for `[watch] idle_gate = true`) also gets the idle gate
+        // first: a synchronous Stop hook that refuses the stop once while the seat builds an open
+        // unit with no staged or held event. Other sessions, and seats of a team that did not opt
+        // in, get no extra hook (TEAM-REVIEW finding 9). The wrapper's copy
+        // (cmux_claude_build_standard_hook_settings) adds the same bytes on the same test.
+        let environment = ProcessInfo.processInfo.environment
+        if let seat = environment["TEAM_SEAT"], VmuxLedger.isSeatName(seat), environment["CMUX_TEAM_IDLE_GATE"] == "1" {
             hooks["Stop", default: []].insert(Self.claudeHookGroup(command: "\(hookCLI) team idle-gate", timeout: 5), at: 0)
         }
         hooks["SessionStart", default: []].append(inboxWait)

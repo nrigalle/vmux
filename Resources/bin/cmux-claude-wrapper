@@ -2172,9 +2172,10 @@ CMUX_CLAUDE_LIFECYCLE_HOOKS
 # Sets cmux_claude_standard_hook_settings_value to the exact bytes the bundled
 # CLI prints for `cmux hooks claude inject-settings`
 # (CLI/CMUXCLI+ClaudeHookSettings.swift: JSONSerialization with sorted keys
-# and unescaped slashes). The text depends on one variable only: a TEAM_SEAT
-# that names a team seat ([A-Z][A-Z0-9-]*, ASCII) puts the team idle gate first
-# in Stop, as the CLI does. Never on the socket or user settings.
+# and unescaped slashes). The text depends on two variables only: a TEAM_SEAT
+# that names a team seat ([A-Z][A-Z0-9-]*, ASCII) together with
+# CMUX_TEAM_IDLE_GATE=1 (the team opted in) puts the team idle gate first in
+# Stop, as the CLI does. Never on the socket or user settings.
 cmux_claude_build_standard_hook_settings() {
     local queued direct_cli
     # JSON-escaped body of AgentHookSpoolProducer(agent: "claude").command(...)
@@ -2203,10 +2204,12 @@ CMUX_CLAUDE_QUEUED_HOOK_COMMAND
     cmux_claude_standard_hook_settings_value+='"PreToolUse":[{"hooks":[{"command":"'"$direct_cli"' hooks claude cron-create-guard","timeout":5,"type":"command"}],"matcher":"CronCreate"},'"$q_prefix$pre_tool_use$q_suffix"'"}],'
     cmux_claude_standard_hook_settings_value+='"SessionEnd":['"$q_prefix$session_end$q_suffix"'"}],'
     cmux_claude_standard_hook_settings_value+='"SessionStart":['"$q_prefix$session_start$q_suffix"'"},'"$inbox_wait"'],'
-    # A team seat (`cmux team open`) gets the idle gate, a synchronous Stop hook
-    # that refuses the stop once while its open unit has no staged or held event.
+    # A team seat whose team opted in (`cmux team open` exports
+    # CMUX_TEAM_IDLE_GATE=1 for `[watch] idle_gate = true`) gets the idle gate, a
+    # synchronous Stop hook that refuses the stop once while its open unit has no
+    # staged or held event. TEAM_SEAT alone (a running team's seats) adds nothing.
     local idle_gate='' upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ
-    [[ "${TEAM_SEAT:-}" =~ ^[$upper][${upper}0123456789-]*$ ]] &&
+    [[ "${TEAM_SEAT:-}" =~ ^[$upper][${upper}0123456789-]*$ && "${CMUX_TEAM_IDLE_GATE:-}" == 1 ]] &&
         idle_gate='{"hooks":[{"command":"'"$direct_cli"' team idle-gate","timeout":5,"type":"command"}],"matcher":""},'
     cmux_claude_standard_hook_settings_value+='"Stop":['"$idle_gate$q_prefix$stop$q_suffix"'"},'"$q_prefix$feed$q_suffix"'"},{"hooks":[{"async":true,"command":"'"$direct_cli"' hooks claude auto-name","timeout":120,"type":"command"}],"matcher":""},'"$inbox_wait"'],'
     cmux_claude_standard_hook_settings_value+='"StopFailure":['"$q_prefix$stop$q_suffix"'"},'"$inbox_wait"'],'
