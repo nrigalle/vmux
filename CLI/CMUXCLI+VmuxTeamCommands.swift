@@ -181,7 +181,7 @@ extension CMUXCLI {
         if let seat = env["TEAM_SEAT"], !seat.isEmpty { return seat }
         guard let stable = env["CMUX_STABLE_SURFACE_ID"], !stable.isEmpty,
               let record = VmuxTeamFolder.paneRecord(root: files.store.root, stableSurfaceID: stable),
-              (record.folder as NSString).standardizingPath == files.folder else { return nil }
+              VmuxTeamFolder.canonical(record.folder) == files.folder else { return nil }
         return record.seat
     }
 

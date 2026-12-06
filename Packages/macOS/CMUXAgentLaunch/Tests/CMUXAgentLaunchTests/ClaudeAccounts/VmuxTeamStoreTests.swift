@@ -337,6 +337,22 @@ struct VmuxTeamStoreTests {
         #expect(VmuxTeamFolder.teamID(stableSurfaceID: "") == nil)
     }
 
+    @Test("A new team folder and its root are spelled one way, with or without /private, before and after it exists")
+    func oneSpellingForPaths() throws {
+        let root = try Self.scratchRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        // NSTemporaryDirectory lives under /var, a link to /private/var: both spellings name it.
+        let spelled = root.hasPrefix("/private/") ? root : "/private" + root
+        try #require(FileManager.default.fileExists(atPath: spelled))
+        let fresh = VmuxTeamFolder.at(spelled + "/NEW-1", root: root)
+        #expect(fresh.layout == .store, "a store folder about to be made was read as a named one: \(fresh.folder)")
+        #expect(fresh.folder == VmuxTeamFolder.store(root: root, teamID: "NEW-1").folder)
+        #expect(fresh.folder == VmuxTeamFolder.store(root: spelled, teamID: "NEW-1").folder)
+        try FileManager.default.createDirectory(atPath: fresh.folder, withIntermediateDirectories: true)
+        #expect(VmuxTeamFolder.at(spelled + "/NEW-1", root: root).folder == fresh.folder, "the spelling changed once the folder existed")
+        #expect(VmuxTeamFolder.standardRoot(environment: ["VMUX_TEAMS_DIR": spelled]) == VmuxTeamFolder.standardRoot(environment: ["VMUX_TEAMS_DIR": root]))
+    }
+
     @Test("The disk floor reads a new team's folder before it exists (live check: every first open was refused)")
     func freeDiskOfAFolderNotMadeYet() throws {
         let root = try Self.scratchRoot()

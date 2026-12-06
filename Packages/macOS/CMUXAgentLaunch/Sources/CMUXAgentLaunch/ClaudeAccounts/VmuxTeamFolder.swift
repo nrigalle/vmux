@@ -100,7 +100,22 @@ public struct VmuxTeamFolder: Equatable, Sendable {
 
     /// The store root: `$VMUX_TEAMS_DIR`, else `~/.vmux/teams` (``VmuxTeamStore/standard(environment:)``).
     public static func standardRoot(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
-        VmuxTeamStore.standard(environment: environment).root.standardizedFileURL.path
+        canonical(VmuxTeamStore.standard(environment: environment).root.path)
+    }
+
+    /// One spelling for a path, whether it exists yet or not: its deepest existing folder in
+    /// Foundation's standard form, then the rest. `standardizingPath` drops a leading `/private`
+    /// only for a path that exists, so a team folder about to be made and its existing root
+    /// would otherwise be spelled two ways (`/private/tmp/...` and `/tmp/...`). O(path depth).
+    public static func canonical(_ path: String) -> String {
+        var head = (path as NSString).standardizingPath
+        var rest: [String] = []
+        while !head.isEmpty, head != "/", !FileManager.default.fileExists(atPath: head) {
+            rest.insert((head as NSString).lastPathComponent, at: 0)
+            head = (head as NSString).deletingLastPathComponent
+        }
+        let base = head.isEmpty ? "/" : (head as NSString).standardizingPath
+        return rest.reduce(base) { ($0 as NSString).appendingPathComponent($1) }
     }
 
     /// A stable pane id as a team id and file name: upper case, hex digits and dashes only, at
@@ -111,16 +126,17 @@ public struct VmuxTeamFolder: Equatable, Sendable {
         return id
     }
 
-    /// The store folder of the team `teamID`.
+    /// The store folder of the team `teamID` (paths in ``canonical(_:)`` form).
     public static func store(root: String, teamID: String) -> VmuxTeamFolder {
-        VmuxTeamFolder(folder: (root as NSString).appendingPathComponent(teamID), layout: .store, root: root)
+        let base = canonical(root)
+        return VmuxTeamFolder(folder: canonical((base as NSString).appendingPathComponent(teamID)), layout: .store, root: base)
     }
 
     /// The team at `folder`: a store folder when it lies directly in the root, else a named one.
     public static func at(_ folder: String, root: String) -> VmuxTeamFolder {
-        let path = (folder as NSString).standardizingPath
-        let parent = (path as NSString).deletingLastPathComponent
-        return VmuxTeamFolder(folder: path, layout: parent == (root as NSString).standardizingPath ? .store : .named, root: root)
+        let path = canonical(folder)
+        let base = canonical(root)
+        return VmuxTeamFolder(folder: path, layout: (path as NSString).deletingLastPathComponent == base ? .store : .named, root: base)
     }
 
     /// The caller's team when no team file names one: an explicit `--folder`, else the team its
