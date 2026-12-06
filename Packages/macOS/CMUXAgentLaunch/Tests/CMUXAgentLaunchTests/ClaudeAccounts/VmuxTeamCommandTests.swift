@@ -576,7 +576,7 @@ struct VmuxTeamCommandTests {
         # comment
         [team]
         name = "Vmux team"   # the workspace
-        folder = "~/Desktop/Projects/vmux-team"
+        folder = "~/teams/demo"
         lead = "VMUX-LEAD"
         [models]
         builder = "claude claude-opus-5-5"      # Swift work
@@ -590,7 +590,7 @@ struct VmuxTeamCommandTests {
         #expect(config.name == "Vmux team")
         #expect(config.lead == "VMUX-LEAD")
         #expect(VmuxTeamConfig.parse("[models]\n").lead == nil)
-        #expect(config.folder == ("~/Desktop/Projects/vmux-team" as NSString).expandingTildeInPath)
+        #expect(config.folder == ("~/teams/demo" as NSString).expandingTildeInPath)
         #expect(config.model(role: "builder")?.model == "claude-opus-5-5")
         #expect(config.model(role: "cleaner")?.agent == "claude")
         #expect(config.model(role: "broken") == nil)

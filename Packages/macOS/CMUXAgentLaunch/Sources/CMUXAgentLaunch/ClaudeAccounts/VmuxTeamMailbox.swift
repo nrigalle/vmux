@@ -9,7 +9,7 @@ import Foundation
 // inode), `state/read-mark/<SEAT>` exports its line count, and the lock file
 // `state/ping-locks/<SEAT>` serializes every delivery of the seat. So a line delivered once is
 // never typed again, whichever tool delivers (a ledger wake, a send, the sweep, a manual mark).
-// Counter-example it closes (VMUX-LEAD, 6 Dec 12:49 and 12:55Z; TEAM-REVIEW 15:39Z): two
+// Counter-example it closes (a live team and its review, 6 Dec 2026): two
 // delivery paths with two marks typed the same lines twice. Pure: O(bytes read).
 
 /// Read marks and the line that delivers a mailbox's new lines.
