@@ -122,13 +122,18 @@ public enum VmuxTeamHook {
     /// written). Nil for a pane in no team, and for a record of a seat that is neither open nor
     /// the lead (a closed seat's pane). O(record + snapshot + new log bytes).
     public static func pane(environment: [String: String]) -> VmuxTeamHookPane? {
-        let root = VmuxTeamFolder.standardRoot(environment: environment)
+        var root = VmuxTeamFolder.standardRoot(environment: environment)
         let stable = environment["CMUX_STABLE_SURFACE_ID"].flatMap { $0.isEmpty ? nil : $0 }
         let found: (folder: String, seat: String, parent: String?, recorded: Bool)
         if let stable, let record = VmuxTeamFolder.paneRecord(root: root, stableSurfaceID: stable) {
             found = (record.folder, record.seat, record.parent == VmuxLedger.none ? nil : record.parent, true)
         } else if let seat = environment["TEAM_SEAT"], VmuxLedger.isSeatName(seat), let folder = environment["VMUX_TEAM_FOLDER"], folder.hasPrefix("/") {
             found = (folder, seat, nil, false)
+            // A store folder lies directly in its root, next to `by-pane/`: that root decides
+            // its layout, whatever root this pane's environment names (a seat's new pane does
+            // not inherit its opener's `VMUX_TEAMS_DIR`).
+            let parent = (VmuxTeamFolder.canonical(folder) as NSString).deletingLastPathComponent
+            if FileManager.default.fileExists(atPath: parent + "/by-pane") { root = parent }
         } else {
             return nil
         }

@@ -139,6 +139,14 @@ struct VmuxTeamHookTests {
         #expect(text.hasPrefix("VMUX TEAM: you are helper HELPER-2. You report to the seat that opened you. Your folder: "))
         #expect(text.contains("Task helper-2: see your brief (your first message)."))
         #expect(VmuxTeamHook.respond(verb: "context", input: Self.start("startup"), environment: Self.env(root, pane: Self.strangerPane, extra: ["TEAM_SEAT": "HELPER-2"])) == "{}")
+        // A seat's new pane does not inherit its opener's VMUX_TEAMS_DIR: the store folder's
+        // own root (next to by-pane/) must still give its layout, so HELPER-1 reads its
+        // parent and unit. Counter-example: read as a named folder, the snapshot is empty.
+        let elsewhere = NSTemporaryDirectory() + "vmux-team-hook-other-\(UUID().uuidString)"
+        let launched = ["VMUX_TEAMS_DIR": elsewhere, "CMUX_STABLE_SURFACE_ID": Self.strangerPane, "HOME": "/nonexistent-home",
+                        "TEAM_SEAT": "HELPER-1", "VMUX_TEAM_FOLDER": store.folder]
+        let own = try #require(try Self.context(VmuxTeamHook.respond(verb: "context", input: Self.start("startup"), environment: launched), event: "SessionStart"))
+        #expect(own.hasPrefix("VMUX TEAM: you are helper HELPER-1. You report to LEAD.") && own.contains("Task helper-1: Build the hook texts."))
         var closed = VmuxTeamSeat(seat: "HELPER-1", workspaceID: "W1", surfaceID: "S-HELPER-1", surfaceRef: "-", stableSurfaceID: Self.helperPane,
                                   role: "-", model: "-", account: "-", session: "-", openedAt: "2026-12-06T19:09:00Z")
         closed.parent = "LEAD"
