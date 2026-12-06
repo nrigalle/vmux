@@ -46,7 +46,7 @@ public struct VmuxLedgerLine: Equatable, Sendable {
 
 /// What the lines read so far say of one unit. `since` is when it last changed hands, `asked`
 /// the seat whose question waits on the lead, `closed` how it ended (landed, done, dropped).
-public struct VmuxLedgerUnit: Equatable, Sendable {
+public struct VmuxLedgerUnit: Codable, Equatable, Sendable {
     public let name: String
     public var what = ""
     public var asked = ""
@@ -110,6 +110,15 @@ public struct VmuxLedger: Sendable {
     public init(lead: String?, command: String = "cmux team ledger") {
         self.lead = lead
         self.command = command
+    }
+
+    /// A ledger restored from stored unit states (the team snapshot): `order` lists the units
+    /// in the order their first line came; a name missing from `units` is skipped.
+    public init(lead: String?, command: String = "cmux team ledger", units: [String: VmuxLedgerUnit], order: [String]) {
+        self.lead = lead
+        self.command = command
+        self.units = units
+        self.order = order.filter { units[$0] != nil }
     }
 
     // MARK: Reading

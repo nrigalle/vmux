@@ -1,17 +1,20 @@
 import Foundation
 
 // Team commands (6 Dec 2026): the pure decisions of `cmux team open|idle|close`.
-// - The seat registry: `<team folder>/state/seats.tsv`, append-only, one `open` or `close` a
-//   line (UTC time, seat, event, workspace id, pane id, pane ref, stable pane id, role, model,
-//   account, session, parent). The stable pane id survives a Vmux restore, which re-mints the
-//   others. `parent` is the seat that opened it (`TEAM_SEAT` of the caller), `-` when unknown.
+// - The seat registry: `seats.tsv` of the team's store folder, append-only, one `open`, `close`
+//   or `lead` a line (UTC time, seat, event, workspace id, pane id, pane ref, stable pane id,
+//   role, model, account, session, parent, kind, unit). The stable pane id survives a Vmux
+//   restore, which re-mints the others. `parent` is the seat that opened it (the caller), `-`
+//   when unknown; `kind` the agent (claude, codex, agy); `unit` its automatic ledger unit. A
+//   12-column row of round 2 reads as kind claude, unit `-`. A `lead` row names the team's lead
+//   pane (the caller of the first `team open`); it is not a seat.
 // - The team's account rule (the team scripts' `account_pick.py`): among accounts with room,
 //   the one whose window resets soonest, headroom breaking ties, pool order after that.
 // - The idle verdict of one seat, and the guard that refuses to close a seat.
 // Nothing here reads or writes a file or a socket; the CLI gives the facts.
 
 /// One seat of the registry, as its last `open` line wrote it.
-public struct VmuxTeamSeat: Equatable, Sendable {
+public struct VmuxTeamSeat: Codable, Equatable, Sendable {
     public var seat: String
     public var workspaceID: String
     public var surfaceID: String
@@ -25,6 +28,10 @@ public struct VmuxTeamSeat: Equatable, Sendable {
     public var openedAt: String
     /// The seat that opened this one, `-` when unknown.
     public var parent: String = VmuxLedger.none
+    /// The agent the pane runs: `claude`, `codex` or `agy`.
+    public var kind: String = "claude"
+    /// The seat's automatic ledger unit (`team open`), `-` when none was made.
+    public var unit: String = VmuxLedger.none
 
     /// A seat from explicit values.
     public init(seat: String, workspaceID: String, surfaceID: String, surfaceRef: String, stableSurfaceID: String, role: String, model: String, account: String, session: String, openedAt: String) {
@@ -40,41 +47,63 @@ public struct VmuxTeamSeat: Equatable, Sendable {
         self.openedAt = openedAt
     }
 
-    /// The registry row of an event (`open` or `close`) of this seat at `when`.
+    /// The registry row of an event (`open`, `close` or `lead`) of this seat at `when`: 14
+    /// tab-separated cells and a line break.
     public func row(event: String, when: String) -> String {
-        [when, seat, event, workspaceID, surfaceID, surfaceRef, stableSurfaceID, role, model, account, session, parent].joined(separator: "\t") + "\n"
+        [when, seat, event, workspaceID, surfaceID, surfaceRef, stableSurfaceID, role, model, account, session, parent, kind, unit].joined(separator: "\t") + "\n"
     }
 }
 
 /// The seat registry and the decisions taken on it.
 public enum VmuxTeamSeats {
+    /// One registry row read back: its event and the seat it names (opened at the row's time);
+    /// nil for a malformed row (fewer than 12 cells). Cells past the 14th are ignored, so a
+    /// later column never hides a row from this reader. O(row length).
+    public static func parse(row: Substring) -> (event: String, seat: VmuxTeamSeat)? {
+        let cells = row.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        guard cells.count >= 12 else { return nil }
+        var seat = VmuxTeamSeat(seat: cells[1], workspaceID: cells[3], surfaceID: cells[4], surfaceRef: cells[5], stableSurfaceID: cells[6], role: cells[7], model: cells[8], account: cells[9], session: cells[10], openedAt: cells[0])
+        seat.parent = cells[11]
+        if cells.count > 12, !cells[12].isEmpty { seat.kind = cells[12] }
+        if cells.count > 13, !cells[13].isEmpty { seat.unit = cells[13] }
+        return (cells[2], seat)
+    }
+
+    /// Applies one registry row to the open seats and the team's lead: `open` sets the seat,
+    /// `close` removes it, `lead` names the lead; any other row changes nothing. O(1).
+    public static func apply(row: Substring, seats: inout [String: VmuxTeamSeat], lead: inout VmuxTeamSeat?) {
+        guard let (event, seat) = parse(row: row) else { return }
+        switch event {
+        case "open": seats[seat.seat] = seat
+        case "close": seats[seat.seat] = nil
+        case "lead": lead = seat
+        default: break
+        }
+    }
+
     /// The seats open after the registry's lines: an `open` not followed by a `close` of the
-    /// same seat. A malformed line is skipped. O(lines).
+    /// same seat. A malformed line is skipped; a `lead` row is not a seat. O(lines).
     public static func open(registry text: String) -> [String: VmuxTeamSeat] {
         var seats: [String: VmuxTeamSeat] = [:]
-        for row in text.split(separator: "\n") {
-            let cells = row.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard cells.count == 12 else { continue }
-            switch cells[2] {
-            case "open":
-                var seat = VmuxTeamSeat(seat: cells[1], workspaceID: cells[3], surfaceID: cells[4], surfaceRef: cells[5], stableSurfaceID: cells[6], role: cells[7], model: cells[8], account: cells[9], session: cells[10], openedAt: cells[0])
-                seat.parent = cells[11]
-                seats[cells[1]] = seat
-            case "close":
-                seats[cells[1]] = nil
-            default:
-                continue
-            }
-        }
+        var lead: VmuxTeamSeat?
+        for row in text.split(separator: "\n") { apply(row: row, seats: &seats, lead: &lead) }
         return seats
+    }
+
+    /// The team's lead after the registry's lines (its last `lead` row), or nil. O(lines).
+    public static func lead(registry text: String) -> VmuxTeamSeat? {
+        var seats: [String: VmuxTeamSeat] = [:]
+        var lead: VmuxTeamSeat?
+        for row in text.split(separator: "\n") { apply(row: row, seats: &seats, lead: &lead) }
+        return lead
     }
 
     /// The seats whose last registry line is a `close`: closed, and not opened again. O(lines).
     public static func closed(registry text: String) -> Set<String> {
         var last: [String: String] = [:]
         for row in text.split(separator: "\n") {
-            let cells = row.split(separator: "\t", omittingEmptySubsequences: false)
-            if cells.count == 12, cells[2] == "open" || cells[2] == "close" { last[String(cells[1])] = String(cells[2]) }
+            guard let (event, seat) = parse(row: row), event == "open" || event == "close" else { continue }
+            last[seat.seat] = event
         }
         return Set(last.filter { $0.value == "close" }.keys)
     }
