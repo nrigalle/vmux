@@ -97,8 +97,32 @@ def verify_assets(manifest_path, directory):
     return manifest
 
 
+def install_local_terminal_daemon(app, manifest, assets):
+    executable = app / "Contents/MacOS" / plistlib.loads(
+        (app / "Contents/Info.plist").read_bytes()
+    )["CFBundleExecutable"]
+    architectures = subprocess.check_output(
+        ["/usr/bin/lipo", "-archs", str(executable)], text=True
+    ).split()
+    go_architectures = {"arm64": "arm64", "x86_64": "amd64"}
+    require(bool(architectures), "app has no native architecture")
+    sources = []
+    for architecture in architectures:
+        require(architecture in go_architectures, f"unknown app architecture: {architecture}")
+        entry = next(item for item in manifest["entries"]
+                     if item["goOS"] == "darwin" and item["goArch"] == go_architectures[architecture])
+        sources.append(str(asset_path(assets, entry["assetName"])))
+    output = app / "Contents/Resources/bin/cmuxd-local-pty"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if len(sources) == 1:
+        output.write_bytes(Path(sources[0]).read_bytes())
+    else:
+        subprocess.run(["/usr/bin/lipo", "-create", *sources, "-output", str(output)], check=True)
+    output.chmod(0o755)
+
+
 def verify_bundle(app, manifest, embed=False, verify_cli=False,
-                  bundle_assets_from=None, require_bundled_assets=False):
+                  bundle_assets_from=None, require_bundled_assets=False, local_daemon_assets=None):
     plist_path = app / "Contents/Info.plist"
     raw_plist = plist_path.read_bytes()
     info = plistlib.loads(raw_plist)
@@ -108,6 +132,8 @@ def verify_bundle(app, manifest, embed=False, verify_cli=False,
         info[MANIFEST_KEY] = json.dumps(manifest, separators=(",", ":"), sort_keys=True)
         plist_format = plistlib.FMT_BINARY if raw_plist.startswith(b"bplist") else plistlib.FMT_XML
         plist_path.write_bytes(plistlib.dumps(info, fmt=plist_format, sort_keys=False))
+        if local_daemon_assets is not None:
+            install_local_terminal_daemon(app, manifest, local_daemon_assets)
     require(MANIFEST_KEY in info, "app is missing the SSH daemon manifest")
     require(json.loads(info[MANIFEST_KEY]) == manifest, "embedded and published daemon manifests differ")
     bundled = app / "Contents/Resources/remote-daemons"
@@ -174,7 +200,7 @@ def main():
         if args.app:
             verify_bundle(args.app, manifest, args.embed, args.verify_cli,
                           args.assets_dir if args.bundle_assets else None,
-                          args.require_bundled_assets)
+                          args.require_bundled_assets, args.assets_dir)
     except (OSError, ValueError, KeyError, TypeError, zlib.error, subprocess.SubprocessError) as error:
         print(f"Remote daemon release verification failed: {error}", file=sys.stderr)
         return 1

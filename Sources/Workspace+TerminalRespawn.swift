@@ -38,6 +38,25 @@ extension Workspace {
 
         let trimmedCommand = command?.trimmingCharacters(in: .whitespacesAndNewlines)
         if command != nil, trimmedCommand?.isEmpty != false { return nil }
+        let replacementLocalPTYSlot: UUID?
+        let replacementCommand: String?
+        if oldPanel.localPTYSlot != nil, nativeReservation == nil {
+            let slot = UUID()
+            guard let attach = LocalTerminalPTY.attachmentCommand(
+                slot: slot, initialCommand: trimmedCommand, existing: false
+            ) else { return nil }
+            replacementLocalPTYSlot = slot
+            replacementCommand = attach
+        } else {
+            replacementLocalPTYSlot = nil
+            replacementCommand = trimmedCommand
+        }
+        if let oldSlot = oldPanel.localPTYSlot {
+            // End the old process before another agent can resume the same
+            // session. The closed slot also fences off delayed attachments.
+            guard LocalTerminalPTY.close(slot: oldSlot, waitForExit: true) else { return nil }
+            oldPanel.localPTYSlot = nil
+        }
 
         var inheritedConfig = inheritedTerminalConfig(preferredPanelId: panelId, inPane: paneId)
         var respawnConfig = inheritedConfig ?? CmuxSurfaceConfigTemplate()
@@ -117,16 +136,18 @@ extension Workspace {
                 configTemplate: inheritedConfig,
                 workingDirectory: requestedWorkingDirectory,
                 portOrdinal: portOrdinal,
-                initialCommand: trimmedCommand,
+                initialCommand: replacementCommand,
                 tmuxStartCommand: replacementTmuxStartCommand,
                 initialEnvironmentOverrides: initialEnvironmentOverrides,
                 additionalEnvironment: additionalEnvironment,
                 stableSurfaceId: oldPanel.stableSurfaceId,
                 focusPlacement: focusPlacement,
-                isRemoteTerminal: oldPanel.surface.isRemoteTerminal
+                isRemoteTerminal: oldPanel.surface.isRemoteTerminal,
+                runtimeSpawnPolicy: replacementLocalPTYSlot != nil ? .heldForStartupRestoreAdmission : .immediate
             )
         }
         replacementPanel.adoptOwnedSessionScrollbackReplayArtifact(effectiveReplayFileURL)
+        replacementPanel.localPTYSlot = replacementLocalPTYSlot
         // Respawn replaces the panel object but keeps the logical tab identity.
         replacementPanel.adoptStableSurfaceId(oldPanel.stableSurfaceId)
         configureNewTerminalPanel(
@@ -179,6 +200,10 @@ extension Workspace {
         markRemoteTerminalSessionLaunching(surfaceId: panelId)
         scheduleTerminalGeometryReconcile()
         scheduleFocusReconcile()
+        if replacementLocalPTYSlot != nil {
+            guard AppDelegate.shared?.saveLocalPTYSessionState() == true else { return nil }
+            replacementPanel.surface.admitStartupRestoreRuntime()
+        }
         return replacementPanel
     }
 }

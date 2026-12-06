@@ -1566,6 +1566,7 @@ struct SessionTerminalPanelSnapshot: Codable, Sendable {
     var textBoxDraft: SessionTextBoxInputDraftSnapshot?
     var isRemoteTerminal: Bool?
     var remotePTYSessionID: String?
+    var localPTYSlot: UUID?
     /// Whether the agent process was actively running when this snapshot was captured.
     /// Nil means unknown (legacy snapshots); treated as true for backwards compatibility.
     var wasAgentRunning: Bool?
@@ -1591,6 +1592,7 @@ struct SessionTerminalPanelSnapshot: Codable, Sendable {
         textBoxDraft: SessionTextBoxInputDraftSnapshot? = nil,
         isRemoteTerminal: Bool? = nil,
         remotePTYSessionID: String? = nil,
+        localPTYSlot: UUID? = nil,
         wasAgentRunning: Bool? = nil,
         hasReceivedExplicitInput: Bool? = nil,
         claudeBackgroundViewer: ClaudeBackgroundSessionViewer? = nil,
@@ -1608,6 +1610,7 @@ struct SessionTerminalPanelSnapshot: Codable, Sendable {
         self.textBoxDraft = textBoxDraft
         self.isRemoteTerminal = isRemoteTerminal
         self.remotePTYSessionID = remotePTYSessionID
+        self.localPTYSlot = localPTYSlot
         self.wasAgentRunning = wasAgentRunning
         self.hasReceivedExplicitInput = hasReceivedExplicitInput
         self.claudeBackgroundViewer = claudeBackgroundViewer

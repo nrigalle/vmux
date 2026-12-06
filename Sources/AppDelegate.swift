@@ -4858,13 +4858,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return hasher.finalize()
     }
 
+    /// Commits the attachment identity and resume metadata of persistent terminals.
+    @discardableResult
+    func saveLocalPTYSessionState() -> Bool {
+        guard !isTerminatingApp else { return false }
+        return saveSessionSnapshot(includeScrollback: false, forceSynchronous: true)
+    }
+
     @discardableResult
     private func saveSessionSnapshot(
         includeScrollback: Bool,
         removeWhenEmpty: Bool = false,
         preserveManualRestoreBackupOnMissingPrimary: Bool = false,
         restorableAgentIndex: RestorableAgentSessionIndex? = nil,
-        surfaceResumeBindingIndex: SurfaceResumeBindingIndex? = nil
+        surfaceResumeBindingIndex: SurfaceResumeBindingIndex? = nil,
+        forceSynchronous: Bool = false
     ) -> Bool {
         if Self.shouldSkipSessionSaveDuringStartupTransition(
             isStartupSessionRestorePending: !didAttemptStartupSessionRestore,
@@ -4879,7 +4887,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 #endif
             return false
         }
-        let writeSynchronously = Self.shouldWriteSessionSnapshotSynchronously(
+        let writeSynchronously = forceSynchronous || Self.shouldWriteSessionSnapshotSynchronously(
             isTerminatingApp: isTerminatingApp,
             includeScrollback: includeScrollback
         )
@@ -4929,13 +4937,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 #if DEBUG
         debugLogSessionSaveSnapshot(snapshot, includeScrollback: includeScrollback)
 #endif
-        persistSessionSnapshot(
+        return persistSessionSnapshot(
             snapshot,
             removeWhenEmpty: false,
             persistedGeometryData: persistedGeometryData,
             synchronously: writeSynchronously
         )
-        return true
     }
 
 #if DEBUG
@@ -5192,23 +5199,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         quantized.forEach { hasher.combine($0) }
     }
 
+    @discardableResult
     private func persistSessionSnapshot(
         _ snapshot: AppSessionSnapshot?,
         removeWhenEmpty: Bool,
         persistedGeometryData: Data?,
         synchronously: Bool,
         preserveManualRestoreBackupOnMissingPrimary: Bool = false
-    ) {
-        guard snapshot != nil || removeWhenEmpty || persistedGeometryData != nil else { return }
+    ) -> Bool {
+        guard snapshot != nil || removeWhenEmpty || persistedGeometryData != nil else { return false }
         installSessionSnapshotOverwriteGuardIfNeeded()
         let snapshot = snapshotAllowedByOverwriteGuard(snapshot)
-        sessionSnapshotPersistenceWriter.persist(
+        return sessionSnapshotPersistenceWriter.persist(
             snapshot,
             removeWhenEmpty: removeWhenEmpty,
             persistedGeometryData: persistedGeometryData,
             synchronously: synchronously,
             preserveManualRestoreBackupOnMissingPrimary: preserveManualRestoreBackupOnMissingPrimary
-        )
+        ) && snapshot != nil
     }
 
     func sortedMainWindowContextsForSessionSnapshot() -> [MainWindowContext] {

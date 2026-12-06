@@ -36,18 +36,19 @@ struct SessionSnapshotPersistenceWriter: @unchecked Sendable {
 
     var snapshotStore: Store { store }
 
+    @discardableResult
     func persist(
         _ snapshot: AppSessionSnapshot?,
         removeWhenEmpty: Bool,
         persistedGeometryData: Data?,
         synchronously: Bool,
         preserveManualRestoreBackupOnMissingPrimary: Bool = false
-    ) {
-        guard snapshot != nil || removeWhenEmpty || persistedGeometryData != nil else { return }
+    ) -> Bool {
+        guard snapshot != nil || removeWhenEmpty || persistedGeometryData != nil else { return false }
 
         // Persistence can outlive its main-actor owner; retain only the Sendable
         // store and defaults so finishing a write cannot destroy AppDelegate on this queue.
-        let writeBlock = { [store, defaults] in
+        let writeBlock = { [store, defaults] () -> Bool in
             // Autosave runs every few seconds. Only write defaults that changed:
             // each set/remove posts didChangeNotification even when it is a no-op,
             // waking every defaults observer and SwiftUI's @AppStorage lock.
@@ -59,9 +60,8 @@ struct SessionSnapshotPersistenceWriter: @unchecked Sendable {
                 )
             }
             if let snapshot {
-                if store.save(snapshot, fileURL: nil) {
-                    Self.clearCrashOnlyPrimarySnapshotRemovalMarker(defaults: defaults)
-                }
+                guard store.save(snapshot, fileURL: nil) else { return false }
+                Self.clearCrashOnlyPrimarySnapshotRemovalMarker(defaults: defaults)
             } else if removeWhenEmpty {
                 if preserveManualRestoreBackupOnMissingPrimary {
                     Self.markCrashOnlyPrimarySnapshotRemoval(defaults: defaults)
@@ -70,14 +70,16 @@ struct SessionSnapshotPersistenceWriter: @unchecked Sendable {
                 }
                 store.removeSnapshot(fileURL: nil)
             }
+            return true
         }
 
         if synchronously {
             // Calling from this executor or its target would deadlock the drain.
             dispatchPrecondition(condition: .notOnQueue(targetQueue))
-            queue.sync(execute: writeBlock)
+            return queue.sync(execute: writeBlock)
         } else {
-            queue.async(execute: writeBlock)
+            queue.async { _ = writeBlock() }
+            return true
         }
     }
 

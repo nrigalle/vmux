@@ -710,6 +710,7 @@ extension Workspace {
                 textBoxDraft: terminalPanel.sessionTextBoxDraftSnapshot(),
                 isRemoteTerminal: activeRemoteTerminalSurfaceIds.contains(panelId),
                 remotePTYSessionID: remotePTYSessionIDForSnapshot(panelId: panelId),
+                localPTYSlot: terminalPanel.localPTYSlot,
                 wasAgentRunning: localTmuxStartCommand == nil ? agentWasRunning : nil,
                 hasReceivedExplicitInput: terminalPanel.hasReceivedExplicitInput,
                 claudeBackgroundViewer: localTmuxStartCommand == nil
@@ -1659,6 +1660,14 @@ extension Workspace {
             if restoresDeviceProjection {
                 return restoreDeviceDisplayPanel(snapshot, in: paneId)
             }
+            let savedLocalPTYSlot = snapshot.terminal?.localPTYSlot
+            let restoresLocalPTY = savedLocalPTYSlot != nil
+            let localPTYSlot = GhosttyApp.terminalSurfaceRegistry.surface(id: snapshot.id) == nil
+                ? savedLocalPTYSlot : nil
+            let restoredLocalPTYCommand = localPTYSlot.map {
+                LocalTerminalPTY.attachmentCommand(slot: $0, existing: true)
+                    ?? "printf '%s\\n' 'Local terminal daemon unavailable' >&2"
+            }
             let localTmuxStartCommand = sessionRestorePolicy
                 .localTmuxStartCommand(snapshot.terminal?.tmuxStartCommand)
             let snapshotRestorableAgent = localTmuxStartCommand == nil ? snapshot.terminal?.agent : nil
@@ -1703,7 +1712,7 @@ extension Workspace {
             // reattaches its viewer; no pane starts `claude --resume` as a
             // second writer. A workspace restore pass plans every pane up
             // front; a single reopened or Dock-restored panel is planned here.
-            let claudeBackgroundRestore = autoResumeAgentSessions &&
+            let claudeBackgroundRestore = autoResumeAgentSessions && !restoresLocalPTY &&
                 !restoresRemoteWorkspaceTerminalSnapshot &&
                 restoredRemotePTYSessionID == nil &&
                 restoredHibernation == nil &&
@@ -1726,7 +1735,7 @@ extension Workspace {
                 )
             // All local resumes enter cmux restore, which validates ownership
             // immediately before launching the native agent resume command.
-            let shouldAutoResumeAgent = autoResumeAgentSessions &&
+            let shouldAutoResumeAgent = autoResumeAgentSessions && !restoresLocalPTY &&
                 (agentWasRunningAtQuit || shouldAutoResumeNormallyEndedClaude) &&
                 !suppressesResumeForBackgroundSession
             // A persisted agent snapshot can coexist with a non-agent surface
@@ -1784,7 +1793,7 @@ extension Workspace {
             let restoreStartupBlocked = restoreIndexUnavailable || restoreOwnershipAmbiguous ||
                 stablePanelHasUncertainProcess
             let resumeBindingForStartup =
-                restoredHibernation != nil ||
+                restoresLocalPTY || restoredHibernation != nil ||
                 suppressesResumeForBackgroundSession ||
                 restoreStartupBlocked ||
                 liveSessionOwner != nil ||
@@ -1856,7 +1865,7 @@ extension Workspace {
             }()
             let restoredBindingLaunch = unresolvedBindingLaunch
             let restorableTmuxStartCommand = localTmuxStartCommand
-                ?? (!restoreStartupBlocked &&
+                ?? (!restoresLocalPTY && !restoreStartupBlocked &&
                     liveSessionOwner == nil &&
                     !stablePanelHasLiveProcess &&
                     !suppressesResumeForBackgroundSession &&
@@ -1953,7 +1962,8 @@ extension Workspace {
             // Build the candidate before arming the gate. A binding that is
             // disabled, unapproved, or cannot render a command must start as an
             // ordinary shell instead of waiting behind deferred admission.
-            let deferredAgentResumeCandidateInput: String? = if restoreStartupBlocked || liveSessionOwner != nil,
+            let deferredAgentResumeCandidateInput: String? = if !restoresLocalPTY,
+                restoreStartupBlocked || liveSessionOwner != nil,
                 restoredHibernation == nil,
                 restorableAgentCanAutoResume || resumeBinding?.isAgentHookBinding == true {
                 if let restorableAgent {
@@ -2004,9 +2014,10 @@ extension Workspace {
                 remotePTYAttachStartupCommand(sessionID: $0, remoteCommand: remoteConfiguration?.configuredRemoteCommand)
             }
             let restoredStartupCommand =
-                restoredRemotePTYAttachCommand
+                restoredLocalPTYCommand
+                ?? restoredRemotePTYAttachCommand
                 ?? restoredTmuxStartupScript
-            let restoredStartupInput = restoredRemotePTYAttachCommand == nil
+            let restoredStartupInput = !restoresLocalPTY && restoredRemotePTYAttachCommand == nil
                 ? (restoredBindingLaunch?.initialInput ??
                     restoredAgentResumeLaunch?.initialInput ??
                     deferredAgentResumeStartupInput ??
@@ -2043,8 +2054,8 @@ extension Workspace {
                 guard restoredDirectoryIsLocalPath else { return candidate }
                 return OneShotTerminalLauncherStore.enterableWorkingDirectory(candidate)
             }()
-            let requestedWorkingDirectory =
-                localWorkingDirectory ?? hostShellWorkingDirectory
+            let requestedWorkingDirectory = localPTYSlot == nil
+                ? localWorkingDirectory ?? hostShellWorkingDirectory : nil
             let restoredAgentWillRunStartupInput =
                 restoredAgentResumeLaunch?.initialInput != nil ||
                 (restoredBindingLaunch?.initialInput != nil && resumeBinding?.isAgentHookBinding == true) ||
@@ -2073,7 +2084,8 @@ extension Workspace {
                 )
             }
 #endif
-            let shouldReplayLocalScrollback = restoredRemotePTYAttachCommand == nil && shouldReplayScrollback
+            let shouldReplayLocalScrollback =
+                !restoresLocalPTY && restoredRemotePTYAttachCommand == nil && shouldReplayScrollback
             let restoredScrollback = shouldReplayLocalScrollback ? snapshot.terminal?.scrollback : nil
             let replayFileURL = SessionScrollbackReplayStore.replayFileURL(for: restoredScrollback)
             let replayEnvironment = SessionScrollbackReplayStore.replayEnvironment(forFileURL: replayFileURL)
@@ -2139,6 +2151,7 @@ extension Workspace {
                 }
                 return nil
             }
+            terminalPanel.localPTYSlot = localPTYSlot
             terminalPanel.restoreRecovery.restore(from: snapshot.terminal?.restoreRecovery)
             if deferredAgentResumeAdmission { terminalPanel.restoreRecovery.markCheckingPreservingFailure() }
             terminalPanel.adoptOwnedSessionScrollbackReplayArtifact(replayFileURL)
@@ -2214,13 +2227,13 @@ extension Workspace {
                 resumeBinding: resumeBinding,
                 // The daemon still owns the session; offering a manual resume
                 // would invite a second writer.
-                manualResumeAvailable: restorableAgent != nil && !suppressesResumeForBackgroundSession,
+                manualResumeAvailable: restorableAgent != nil && !suppressesResumeForBackgroundSession && !restoresLocalPTY,
                 willRunStartupInput: restoredAgentWillRunStartupInput,
                 resumeWorkingDirectory: restoredDirectoryIsLocalPath
                     ? resumeSessionWorkingDirectory
                     : nil,
                 chatWorkingDirectory: resumeSessionWorkingDirectory,
-                agentSessionAlreadyActive: liveSessionOwner != nil ||
+                agentSessionAlreadyActive: restoresLocalPTY || liveSessionOwner != nil ||
                     suppressesResumeForBackgroundSession ||
                     (deferredAgentResumeAdmission
                         ? true
@@ -4301,6 +4314,7 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         configTemplate: CmuxSurfaceConfigTemplate? = nil,
         initialSurface: NewWorkspaceInitialSurface = .terminal,
         initialTerminalCommand: String? = nil,
+        initialLocalPTYSlot: UUID? = nil,
         initialTerminalIsRemote: Bool = false,
         initialTerminalInput: String? = nil,
         initialTerminalStartupRestoreAgent: SessionRestorableAgentSnapshot? = nil,
@@ -4519,12 +4533,14 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
                     overlaying: initialTerminalEnvironment
                 ),
                 isRemoteTerminal: initialTerminalIsRemote,
-                runtimeSpawnPolicy: terminalStartupRestoreCoordinator.runtimeSpawnPolicy(
+                runtimeSpawnPolicy: initialLocalPTYSlot != nil ? .heldForStartupRestoreAdmission
+                    : terminalStartupRestoreCoordinator.runtimeSpawnPolicy(
                     requestedPolicy: .immediate,
                     willRunStartupInput:
                         initialTerminalStartupRestoreAgent != nil && initialTerminalInput != nil
                 )
             )
+            terminalPanel.localPTYSlot = initialLocalPTYSlot
             configureNewTerminalPanel(
                 terminalPanel,
                 allowTextBoxFocusDefault: allowTextBoxFocusDefault
@@ -6542,7 +6558,7 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
 
     @discardableResult
     func setSurfaceResumeBinding(_ binding: SurfaceResumeBindingSnapshot, panelId: UUID) -> Bool {
-        guard terminalPanel(for: panelId) != nil,
+        guard let terminal = terminalPanel(for: panelId),
               let startupInput = binding.inlineStartupInput(repairPortableAgentExecutable: false),
               !startupInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
@@ -6596,6 +6612,13 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
             observedPlainSSHPanelIds.remove(panelId)
             pendingPlainSSHRestorePanelIds.remove(panelId)
             plainSSHDetectionMissesByPanelId.removeValue(forKey: panelId)
+        }
+        if terminal.localPTYSlot != nil {
+            var previous = existingBinding
+            previous?.updatedAt = binding.updatedAt
+            if previous != binding {
+                AppDelegate.shared?.saveLocalPTYSessionState()
+            }
         }
         return true
     }
@@ -6714,6 +6737,9 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         pendingPlainSSHRestorePanelIds.remove(panelId)
         observedPlainSSHPanelIds.remove(panelId)
         plainSSHDetectionMissesByPanelId.removeValue(forKey: panelId)
+        if removedBinding != nil, terminalPanel(for: panelId)?.localPTYSlot != nil {
+            AppDelegate.shared?.saveLocalPTYSessionState()
+        }
         return removedBinding != nil
     }
 

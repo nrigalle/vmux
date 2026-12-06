@@ -31,7 +31,9 @@ extension CMUXCLI {
         let (groupOpt, rem7) = parseOption(rem6, name: "--group")
         let (groupPlacementOpt, rem8) = parseOption(rem7, name: "--group-placement")
         let (groupReferenceOpt, rem9) = parseOption(rem8, name: "--group-reference")
-        let (envFiles, envPairs, remaining) = parseWorkspaceEnvOptions(rem9)
+        let (envFiles, envPairs, unparsed) = parseWorkspaceEnvOptions(rem9)
+        let persistent = unparsed.contains("--persistent")
+        let remaining = unparsed.filter { $0 != "--persistent" }
         if remaining.last == "--env" {
             throw CLIError(message: String(
                 format: String(
@@ -60,7 +62,7 @@ extension CMUXCLI {
             throw CLIError(message: String(
                 format: String(
                     localized: "cli.workspace.create.error.unknownFlag",
-                    defaultValue: "%@: unknown flag '%@'. Known flags: --name <title>, --description <text>, --command <text>, --cwd <path>, --env KEY=VALUE, --env-file <path>, --layout <json>, --window <id|ref|index>, --focus <true|false>, --group <id|ref>, --group-placement <afterCurrent|top|end>, --group-reference <workspace>"
+                    defaultValue: "%@: unknown flag '%@'. Known flags: --name <title>, --description <text>, --command <text>, --persistent, --cwd <path>, --env KEY=VALUE, --env-file <path>, --layout <json>, --window <id|ref|index>, --focus <true|false>, --group <id|ref>, --group-placement <afterCurrent|top|end>, --group-reference <workspace>"
                 ),
                 locale: .current,
                 commandName,
@@ -71,6 +73,7 @@ extension CMUXCLI {
             commandArgs,
             commandName: commandName,
             valueOptions: Self.workspaceCreateValueOptions,
+            flags: ["--persistent"],
             maxPositionals: 0
         )
         var params: [String: Any] = [:]
@@ -78,7 +81,10 @@ extension CMUXCLI {
         if let cwdOpt {
             params["cwd"] = resolvePath(cwdOpt)
         }
-        if layoutOpt == nil {
+        if persistent {
+            params["local_persistent_pty"] = true
+            params["initial_command"] = nonBlankTerminalCreationCommand(commandOpt)
+        } else if layoutOpt == nil {
             applyTerminalCreationCommandOption(commandOpt, to: &params)
         }
         if let nameOpt { params["title"] = nameOpt }

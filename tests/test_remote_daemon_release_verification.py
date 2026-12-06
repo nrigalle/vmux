@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 
@@ -29,7 +30,8 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.app = self.root / "cmux.app"
         (self.app / "Contents").mkdir(parents=True)
         self.plist = self.app / "Contents/Info.plist"
-        self.plist.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "0.64.25"}))
+        self.plist.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "0.64.25",
+                                               "CFBundleExecutable": "cmux"}))
         release_url = "https://github.com/manaflow-ai/cmux/releases/download/v0.64.25"
         entries, checksums = [], []
         for go_os, go_arch in sorted(verify.TARGETS):
@@ -131,14 +133,22 @@ class ReleaseVerificationTests(unittest.TestCase):
             verify.verify_bundle(self.app, self.manifest)
 
     def test_unpublished_bundle_contains_every_verified_platform(self):
-        subprocess.run([sys.executable, str(ROOT / "scripts/verify_remote_daemon_release.py"),
-                        "--manifest", str(self.manifest_path), "--assets-dir", str(self.root),
-                        "--app", str(self.app), "--embed", "--bundle-assets"], check=True, capture_output=True)
+        arguments = [str(ROOT / "scripts/verify_remote_daemon_release.py"),
+                     "--manifest", str(self.manifest_path), "--assets-dir", str(self.root),
+                     "--app", str(self.app), "--embed", "--bundle-assets"]
+        with mock.patch.object(sys, "argv", arguments), \
+                mock.patch.object(subprocess, "check_output", return_value="arm64\n") as lipo:
+            self.assertEqual(verify.main(), 0)
+        lipo.assert_called_once_with(
+            ["/usr/bin/lipo", "-archs", str(self.app / "Contents/MacOS/cmux")], text=True)
         verify.verify_bundle(self.app, self.manifest, require_bundled_assets=True)
         for entry in self.manifest["entries"]:
             path = self.app / "Contents/Resources/remote-daemons" / (entry["assetName"] + ".deflate")
             self.assertEqual(zlib.decompress(path.read_bytes(), wbits=-15),
                              (self.root / entry["assetName"]).read_bytes())
+        local = self.app / "Contents/Resources/bin/cmuxd-local-pty"
+        self.assertEqual(local.read_bytes(), (self.root / "cmuxd-remote-darwin-arm64").read_bytes())
+        self.assertEqual(local.stat().st_mode & 0o777, 0o755)
 
     def test_unpublished_bundle_cannot_omit_all_daemons(self):
         verify.verify_bundle(self.app, self.manifest, embed=True)

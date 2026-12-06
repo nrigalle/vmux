@@ -84,6 +84,7 @@ extension TerminalController {
 
         guard let result = tabManager.acquireWorkspaceIfActive({ () -> V2CallResult in
             var newWorkspace: Workspace?
+            var localTopologySaveFailed = false
             if let operationID, !operationAlreadyAccepted {
                 // Acceptance must be durable before addWorkspace constructs a
                 // terminal and can execute the task command. A crash in between
@@ -107,6 +108,7 @@ extension TerminalController {
                     title: execution.title,
                     workingDirectory: execution.workingDirectory,
                     initialTerminalCommand: execution.layoutNode == nil ? execution.initialCommand : nil,
+                    initialLocalPTYSlot: execution.localPTYSlot,
                     initialTerminalIsRemote: execution.layoutNode == nil && execution.initialTerminalIsRemote,
                     initialTerminalInput: initialTerminalInput,
                     initialTerminalEnvironment: execution.layoutNode == nil ? execution.initialEnvironment : [:],
@@ -138,10 +140,26 @@ extension TerminalController {
                         referenceWorkspaceId: execution.groupReferenceWorkspaceID
                     )
                 }
+                if execution.localPTYSlot != nil {
+                    guard let panel = ws.focusedTerminalPanel,
+                          AppDelegate.shared?.saveLocalPTYSessionState() == true else {
+                        tabManager.closeWorkspace(ws, recordHistory: false)
+                        localTopologySaveFailed = true
+                        return
+                    }
+                    panel.surface.admitStartupRestoreRuntime()
+                }
                 newWorkspace = ws
             }
 
             guard let newWorkspace else {
+                if localTopologySaveFailed {
+                    return .err(
+                        code: "persistence_failed",
+                        message: "Could not save the persistent local terminal before launch",
+                        data: nil
+                    )
+                }
                 return .err(code: "internal_error", message: "Failed to create workspace", data: nil)
             }
             if let operationID {

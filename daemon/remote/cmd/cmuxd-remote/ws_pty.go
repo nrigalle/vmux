@@ -31,17 +31,18 @@ import (
 )
 
 type wsPTYServerConfig struct {
-	ListenAddr          string
-	PTYAuthLeaseFile    string
-	RPCAuthLeaseFile    string
-	AdminTokenSHA256    string
-	AdminEd25519PubKey  string
-	CLIBridgeSocketPath string
-	CLIBridge           *cloudCLIBridge
-	Shell               string
-	PTYHub              *wsPTYHub
-	ScrollbackLimit     int
-	SessionIdleTTL      time.Duration
+	ListenAddr           string
+	PTYAuthLeaseFile     string
+	RPCAuthLeaseFile     string
+	AdminTokenSHA256     string
+	AdminEd25519PubKey   string
+	CLIBridgeSocketPath  string
+	CLIBridge            *cloudCLIBridge
+	Shell                string
+	PTYHub               *wsPTYHub
+	ScrollbackLimit      int
+	SessionIdleTTL       time.Duration
+	KeepDetachedSessions bool
 }
 
 type wsLease struct {
@@ -275,7 +276,9 @@ func newWebSocketPTYHub(cfg wsPTYServerConfig, stderr io.Writer) *wsPTYHub {
 		limit = defaultWebSocketScrollbackCap
 	}
 	idleTTL := cfg.SessionIdleTTL
-	if idleTTL <= 0 {
+	if cfg.KeepDetachedSessions {
+		idleTTL = 0
+	} else if idleTTL <= 0 {
 		idleTTL = defaultWebSocketSessionIdleTTL
 	}
 	return &wsPTYHub{

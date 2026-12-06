@@ -20,6 +20,7 @@ extension TerminalController {
         let titleSource: Workspace.CustomTitleSource
         let description: String?
         let initialCommand: String?
+        let localPTYSlot: UUID?
         let initialTerminalIsRemote: Bool
         let initialInput: String?
         let initialEnvironment: [String: String]
@@ -146,6 +147,33 @@ extension TerminalController {
             }
         }
 
+        let localPTYSlot: UUID?
+        let startupCommand: String?
+        if v2Bool(params, "local_persistent_pty") == true {
+            guard layoutNode == nil, !initialTerminalIsRemote else {
+                return .failure(.err(
+                    code: "invalid_params",
+                    message: "Persistent local terminals require a workspace with one initial local terminal",
+                    data: nil
+                ))
+            }
+            let slot = UUID()
+            guard let command = LocalTerminalPTY.attachmentCommand(
+                slot: slot, initialCommand: initialCommand, existing: false
+            ) else {
+                return .failure(.err(
+                    code: "unavailable",
+                    message: "The local terminal daemon is unavailable in this app",
+                    data: nil
+                ))
+            }
+            localPTYSlot = slot
+            startupCommand = command
+        } else {
+            localPTYSlot = nil
+            startupCommand = initialCommand
+        }
+
         if let groupID {
             let validation = v2MainSync {
                 let groupExists = preparation.tabManager.workspaceGroups.contains { $0.id == groupID }
@@ -174,7 +202,8 @@ extension TerminalController {
             title: title,
             titleSource: titleSource,
             description: description,
-            initialCommand: initialCommand,
+            initialCommand: startupCommand,
+            localPTYSlot: localPTYSlot,
             initialTerminalIsRemote: initialTerminalIsRemote,
             initialInput: initialInput,
             initialEnvironment: initialEnvironment,

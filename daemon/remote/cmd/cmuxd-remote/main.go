@@ -357,7 +357,7 @@ func shouldRunCLIForInvocation(argv0 string, args []string) bool {
 
 func isDaemonEntryCommand(arg string) bool {
 	switch arg {
-	case "version", "serve", "cli":
+	case "version", "serve", "cli", "local-pty":
 		return true
 	default:
 		return false
@@ -374,6 +374,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "version":
 		_, _ = fmt.Fprintln(stdout, version)
 		return 0
+	case "local-pty":
+		return runLocalPTY(args[1:], stdin, stdout, stderr)
 	case "serve":
 		fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 		fs.SetOutput(stderr)
@@ -608,6 +610,7 @@ type persistentDaemonServerConfig struct {
 	acceptPollStep   time.Duration
 	slotLeasePresent func() (bool, error)
 	slotLeaseRemoved func()
+	keepDetachedPTYs bool
 }
 
 func persistentDaemonPathsForSlot(rawSlot string) (persistentDaemonPaths, error) {
@@ -636,6 +639,9 @@ func persistentDaemonPathsForSlot(rawSlot string) (persistentDaemonPaths, error)
 }
 
 func persistentDaemonVersionComponent() string {
+	if os.Getenv(localPTYProtocolEnv) == localPTYProtocolVersion {
+		return localPTYProtocolVersion
+	}
 	trimmed := strings.TrimSpace(version)
 	if trimmed == "" {
 		trimmed = "dev"
@@ -919,21 +925,33 @@ func readPersistentDaemonTokenFile(tokenFile string) (string, error) {
 }
 
 func runPersistentStdioProxy(stdin io.Reader, stdout, stderr io.Writer, slot string, leasePort int) error {
-	paths, err := persistentDaemonPathsForSlot(slot)
+	conn, err := connectPersistentDaemon(slot, leasePort, stderr)
 	if err != nil {
 		return err
+	}
+	return proxyPersistentDaemonConn(stdin, stdout, conn)
+}
+
+func connectPersistentDaemon(slot string, leasePort int, stderr io.Writer) (net.Conn, error) {
+	paths, err := persistentDaemonPathsForSlot(slot)
+	if err != nil {
+		return nil, err
 	}
 	paths, err = ensurePersistentDaemonDirectory(paths)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	token, err := persistentDaemonToken(paths)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := ensurePersistentDaemonRunning(paths, token, leasePort, stderr); err != nil {
-		return err
+		return nil, err
 	}
+	return connectPersistentDaemonAttachment(paths.socket, token, stderr)
+}
+
+func connectPersistentDaemonAttachment(socket, token string, stderr io.Writer) (net.Conn, error) {
 	bridgeLeaseID, err := newPersistentDaemonBridgeLeaseID()
 	if err != nil {
 		logPersistentDaemonEvent(
@@ -941,13 +959,9 @@ func runPersistentStdioProxy(stdin io.Reader, stdout, stderr io.Writer, slot str
 			"bridge_lease_generation_failed",
 			"error_category", persistentDaemonErrorCategory(err),
 		)
-		return errors.New(persistentDaemonBridgeLeaseError)
+		return nil, errors.New(persistentDaemonBridgeLeaseError)
 	}
-	conn, err := dialPersistentDaemonWithBridgeLease(paths.socket, token, bridgeLeaseID)
-	if err != nil {
-		return err
-	}
-	return proxyPersistentDaemonConn(stdin, stdout, conn)
+	return dialPersistentDaemonWithBridgeLease(socket, token, bridgeLeaseID)
 }
 
 type persistentProxyCopyResult struct {
@@ -1166,7 +1180,10 @@ func runPersistentDaemonServer(slot string, leasePort int, stderr io.Writer) (re
 	logPersistentDaemonEvent(stderr, "daemon_ready", "socket", paths.socket)
 
 	signalPersistentDaemonReady()
-	config := persistentDaemonServerConfig{emptyIdleTimeout: persistentDaemonEmptyIdleTimeout}
+	config := persistentDaemonServerConfig{
+		emptyIdleTimeout: persistentDaemonEmptyIdleTimeout,
+		keepDetachedPTYs: os.Getenv(localPTYProtocolEnv) == localPTYProtocolVersion,
+	}
 	leaseRemoved := false
 	if leasePort > 0 {
 		config.slotLeasePresent = func() (bool, error) {
@@ -1247,7 +1264,7 @@ func servePersistentDaemonWithVerifierConfig(
 	stderr io.Writer,
 	config persistentDaemonServerConfig,
 ) error {
-	hub := newWebSocketPTYHub(wsPTYServerConfig{}, stderr)
+	hub := newWebSocketPTYHub(wsPTYServerConfig{KeepDetachedSessions: config.keepDetachedPTYs}, stderr)
 	defer hub.closeAll()
 	bridgeLeases := newPersistentDaemonBridgeLeaseRegistry()
 	var activeConnections int64

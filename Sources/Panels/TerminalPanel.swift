@@ -695,7 +695,13 @@ final class TerminalPanel: Panel, ObservableObject {
         hostedView.setActive(false)
     }
 
+    var localPTYSlot: UUID?
+
     func close() {
+        if let slot = localPTYSlot, AppDelegate.shared?.isTerminatingApp != true {
+            localPTYSlot = nil
+            LocalTerminalPTY.close(slot: slot)
+        }
         isClosingPanel = true
         GlobalSearchCoordinator.shared.purgePanel(id: id)
         AgentHibernationController.shared.discardTrackingStateForClosedPanel(
