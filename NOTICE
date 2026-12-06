@@ -1,0 +1,35 @@
+Vmux
+A modified version of cmux: https://github.com/manaflow-ai/cmux
+
+cmux is Copyright (c) 2024-present Manaflow, Inc. Other contributors and third
+parties retain copyright in their material. See LICENSE and
+THIRD_PARTY_LICENSES.md. Vmux is not affiliated with or endorsed by Manaflow.
+
+Changes made for Vmux, October to December 2026, by the Vmux contributors. Each
+change is licensed under the same terms as the material it changes:
+GPL-3.0-or-later for the macOS app, the CLI, the packages and the scripts, and
+the Business Source License 1.1 for the two data files under web/.
+
+Added
+- Packages/macOS/CmuxTrace and Packages/macOS/CmuxTraceUI: the Trace sidebar,
+  session browser, usage and cost, workflows and the team hub.
+- Packages/macOS/CMUXAgentLaunch: Claude account rotation, checked send, the
+  team store, and their tests; additions to CmuxPanes and CmuxControlSocket.
+- Sources/Trace/ and the whole-window split sources (Sources/*WholeSplit*,
+  Sources/WholeEdgeDropRouter.swift), with their tests.
+- tests/test_*account*.py, tests/test_vmux_*.py and the other new Python tests.
+- scripts/vmux/install.sh, this NOTICE, and the Vmux section of README.md.
+
+Modified
+- CLI/: agent hook delivery, admitted restore, paste, fork, auto naming,
+  semantic notifications, Claude stop failures, and the team command.
+- Sources/: app delegate, content view, terminal view, workspace, tab manager,
+  keyboard shortcuts and split handling, to host the additions above.
+- Resources/Localizable.xcstrings (new strings) and
+  Resources/bin/cmux-claude-wrapper (account selection at launch).
+- cmux.xcodeproj, scripts/reload.sh, scripts/build-cmux-cua.sh, the
+  localization lists in scripts/, skills/cmux-settings shortcut docs,
+  web/data/cmux-shortcuts.ts and web/data/cmux.schema.json.
+
+The exact changes are the commits of this repository after cmux's own history:
+run `git log --first-parent` and `git diff <cmux commit> HEAD`.

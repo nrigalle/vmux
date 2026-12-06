@@ -1,3 +1,73 @@
+# Vmux
+
+Vmux is [cmux](https://github.com/manaflow-ai/cmux) with a few additions for running many coding
+agents at once. It follows cmux's `main` branch and installs beside the official cmux app, with its
+own name, bundle id, socket and link scheme, and no automatic update from the cmux feed.
+Vmux is not affiliated with or endorsed by Manaflow, the makers of cmux.
+
+## What Vmux adds
+
+- **Claude account rotation**: when a Claude account reaches its usage limit, its sessions move to
+  another signed-in account and resume. Each extra login is a slot folder under
+  `~/.vmux/claude-accounts` (Claude keeps the login itself in the Keychain).
+- **Usage menu**: what today, the last 30 days and all sessions on this Mac would cost at API prices,
+  for Claude and Codex, against a daily budget.
+- **Checked send**: a message sent to an agent pane counts as sent only once the agent has taken it,
+  so text is never left typed in a prompt.
+- **Trace sidebar**: browse Claude Code and Codex sessions with their tokens and cost, and run saved
+  workflows.
+- **Team store**: `cmux team start|stop|status|label` groups a lead pane and its workspace's agents as
+  one team; a seat that hits a model's limit can switch model in place.
+- **Whole-window splits**: `cmux new-split --whole right|down|left|up`, a menu item and a shortcut
+  split along the window's full edge.
+- **Steadier restore and agent hooks**: restored panes resume their agent sessions, with fewer false
+  "agent ended" alerts.
+
+## Install on a Mac
+
+Vmux is built from source on the Mac that runs it. It needs about 15 GB of free disk. The first run
+took 44 minutes on an Apple M-series Mac: 25 to download the sources, 18 to build.
+
+1. Install the tools once:
+   - Xcode from the App Store; open it once to accept its license.
+   - Rust: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`, then open a new terminal.
+2. Get the source and build:
+   ```bash
+   git clone <this repository's URL> vmux
+   cd vmux
+   ./scripts/vmux/install.sh
+   ```
+3. Open `~/Applications/Vmux.app`. The `cmux` command works in its terminals.
+
+To update, quit Vmux, then run `git pull` and `./scripts/vmux/install.sh --replace` (the previous app
+is kept in the build folder). To try a build beside an installed Vmux, give it its own identity:
+`./scripts/vmux/install.sh --id vmuxtest --name "Vmux Test" --dest ~/vmux-test --no-register`.
+`./scripts/vmux/install.sh --help` lists every option.
+
+### Signing and Gatekeeper
+
+- **Built on your own Mac** (the steps above): the app is signed ad hoc and carries no quarantine flag,
+  so macOS opens it without a warning. Nothing else is needed.
+- **Sending a built app to someone else** (zip or DMG): their Mac quarantines the download and blocks an
+  ad hoc app because Apple cannot check it. They can allow it once in System Settings > Privacy &
+  Security > Open Anyway, or run `xattr -dr com.apple.quarantine /Applications/Vmux.app`.
+- **A binary that opens everywhere without a warning** needs an Apple Developer Program membership,
+  a Developer ID Application certificate, every nested binary signed with the hardened runtime and a
+  secure timestamp, then notarization (`xcrun notarytool submit --wait`) and stapling
+  (`xcrun stapler staple`). cmux's own release scripts do this: `scripts/sign-cmux-bundle.sh` and
+  `scripts/build-sign-upload.sh`. `install.sh --sign` only signs the outer app for local use.
+
+### License
+
+Vmux is a modified version of cmux and keeps its license: GPL-3.0-or-later for the macOS app, the CLI
+and the packages, with the Business Source License 1.1 for `web/` and the server directories listed
+in [LICENSE](LICENSE). cmux is Copyright (c) 2024-present Manaflow, Inc.; other contributors and third
+parties keep the copyright in their material. [NOTICE](NOTICE) describes the Vmux changes.
+
+---
+
+*The rest of this file is cmux's own README.*
+
 <h1 align="center">cmux</h1>
 <p align="center">A Ghostty-based macOS terminal with vertical tabs and notifications for AI coding agents</p>
 
