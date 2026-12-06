@@ -1180,7 +1180,8 @@ final class ClaudeHookSessionStore {
         updateRuntimeStatus: Bool = false,
         updateLastSummary: Bool = false,
         autoNameMessages: [AutoNamingTranscriptMessage] = [],
-        rejectTerminalTurn: Bool = false
+        rejectTerminalTurn: Bool = false,
+        continuesOpenTurn: Bool = false
     ) throws -> (staleTerminalTurn: Bool, nested: Bool) {
         let normalized = normalizeSessionId(sessionId)
         guard !normalized.isEmpty else { return (staleTerminalTurn: false, nested: false) }
@@ -1272,7 +1273,15 @@ final class ClaudeHookSessionStore {
                 return (staleTerminalTurn: false, nested: totalDepth > 1)
             }
             let existingTurnStackDepth = activePromptTurnStack(from: record).count
-            record.activePromptDepth = max(max(0, record.activePromptDepth ?? 0), existingTurnStackDepth) + 1
+            let openDepth = max(max(0, record.activePromptDepth ?? 0), existingTurnStackDepth)
+            // A prompt hook that fires before every model call (continuesOpenTurn)
+            // repeats inside one turn: it keeps the open turn's depth, so the
+            // turn's one Stop settles it instead of leaving it running.
+            if continuesOpenTurn, openDepth > 0 {
+                state.sessions[normalized] = record
+                return (staleTerminalTurn: false, nested: openDepth > 1)
+            }
+            record.activePromptDepth = openDepth + 1
             state.sessions[normalized] = record
             return (staleTerminalTurn: false, nested: (record.activePromptDepth ?? 0) > 1)
         }
@@ -40761,7 +40770,8 @@ export default {
                             client: client,
                             workspaceId: workspaceId
                         ),
-                        rejectTerminalTurn: def.name == "codex"
+                        rejectTerminalTurn: def.name == "codex",
+                        continuesOpenTurn: def.promptHookFiresPerModelCall
                     )) ?? (staleTerminalTurn: false, nested: false)
                     if recordResult.staleTerminalTurn {
                         stopStaleCodexPromptSubmit()

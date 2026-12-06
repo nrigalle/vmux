@@ -50,6 +50,11 @@ extension CMUXCLI {
         /// separate `session-finalize` subcommand / ``AgentHookAction/sessionFinalize``
         /// action, which performs the destructive cleanup this flag suppresses.
         let sessionEndIsTurnBoundary: Bool
+        /// The agent's prompt hook fires before every model call of a turn, not
+        /// once per user prompt (Antigravity's `PreInvocation`). A prompt hook
+        /// that arrives while a turn is open continues that turn instead of
+        /// nesting a new one, so the turn's single `Stop` settles it.
+        let promptHookFiresPerModelCall: Bool
         /// Events that install a `cmux hooks feed --source <name>` bridge.
         let feedHookEvents: [String]
         let postInstallAction: PostInstallAction?
@@ -157,6 +162,7 @@ extension CMUXCLI {
              dispatch: HookDispatch = .ambient,
              publishesStopNotification: Bool = true,
              sessionEndIsTurnBoundary: Bool = false,
+             promptHookFiresPerModelCall: Bool = false,
              feedHookEvents: [String] = [],
              postInstallAction: PostInstallAction? = nil,
              postInstallNote: String? = nil) {
@@ -172,6 +178,7 @@ extension CMUXCLI {
             self.dispatch = dispatch
             self.publishesStopNotification = publishesStopNotification
             self.sessionEndIsTurnBoundary = sessionEndIsTurnBoundary
+            self.promptHookFiresPerModelCall = promptHookFiresPerModelCall
             self.aliases = Set(aliases.compactMap { alias in
                 let normalized = alias.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 return normalized.isEmpty ? nil : normalized
