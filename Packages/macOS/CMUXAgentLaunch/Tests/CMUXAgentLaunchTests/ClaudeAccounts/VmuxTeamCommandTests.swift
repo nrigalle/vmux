@@ -503,6 +503,71 @@ struct VmuxTeamCommandTests {
         #expect(!run.output.contains("arg="))
     }
 
+    // MARK: Antigravity (agy) seats
+
+    /// Runs an agy seat's start command in `/bin/sh` with a fake agy shim that prints its argv and
+    /// the seat's variables; returns the exit status and what it printed.
+    static func runAgyStart(shim: Bool) throws -> (status: Int32, output: String) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("team-agy-launch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fake = dir.appendingPathComponent("agy-shim")
+        try "#!/bin/sh\necho \"pwd=$(pwd -P) seat=$TEAM_SEAT real=${CMUX_CUSTOM_ANTIGRAVITY_PATH:-none} account=${VMUX_CLAUDE_ACCOUNT:-none}\"\nfor a in \"$@\"; do echo \"arg=$a\"; done\n".write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        let folder = dir.resolvingSymlinksInPath().path
+        let prompt = VmuxTeamLaunch.prompt(seat: "AGY-1", brief: folder + "/briefs/AGY-1.md", rules: nil, mailbox: folder + "/seats/AGY-1/MAILBOX.md")
+        let command = VmuxTeamLaunch.agyStartCommand(folder: folder, seat: "AGY-1", model: "gemini-4-neon-low", prompt: prompt, agyPath: "/opt/homebrew/bin/agy", teamBin: nil)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", command]
+        var environment = ["SHELL": "/bin/sh", "PATH": "/usr/bin:/bin", "HOME": dir.path]
+        if shim { environment["CMUX_AGY_WRAPPER_SHIM"] = fake.path }
+        process.environment = environment
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        process.waitUntilExit()
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        return (process.terminationStatus, output.replacingOccurrences(of: folder, with: "<team>"))
+    }
+
+    @Test("An agy seat starts through the agy shim in the team folder: model, folder trusted for the session, brief as first prompt, real agy, no Claude account")
+    func agyLaunchThroughShim() throws {
+        let run = try Self.runAgyStart(shim: true)
+        #expect(run.status == 0, "\(run.output)")
+        let lines = run.output.split(separator: "\n").map(String.init)
+        #expect(lines.first?.hasSuffix("<team> seat=AGY-1 real=/opt/homebrew/bin/agy account=none") == true, "\(run.output)")
+        #expect(Array(lines.dropFirst().prefix(6)) == ["arg=--model", "arg=gemini-4-neon-low", "arg=--dangerously-skip-permissions",
+                                                       "arg=--settings", "arg={\"trustedWorkspaces\":[\"<team>\"]}", "arg=-i"])
+        #expect(lines.last?.hasPrefix("arg=You are the seat AGY-1 of the team. Read ") == true)
+        #expect(lines.count == 8)
+    }
+
+    @Test("Counter-example: a pane without the agy shim does not start agy at all")
+    func agyLaunchRefusedWithoutShim() throws {
+        let run = try Self.runAgyStart(shim: false)
+        #expect(run.status != 0)
+        #expect(run.output.contains("no agy wrapper shim in this pane"))
+        #expect(!run.output.contains("arg="))
+    }
+
+    @Test("agy's prompt history proves the brief only by an exact prompt written since the launch")
+    func agyHistoryProof() {
+        let brief = "You are the seat AGY-1 of the team. Read /t/briefs/AGY-1.md, then follow the brief."
+        let since = 1_796_573_955.0
+        let row = { (text: String, ms: Double) -> String in
+            let object: [String: Any] = ["display": text, "timestamp": Int(ms), "workspace": "/t"]
+            return String(decoding: (try? JSONSerialization.data(withJSONObject: object)) ?? Data(), as: UTF8.self)
+        }
+        #expect(VmuxTeamLaunch.agyHistoryHolds(prompt: brief, since: since, lines: [row(brief, since * 1000 + 357)]))
+        // Counter-examples: the same brief sent before this launch, another text, a broken line.
+        #expect(!VmuxTeamLaunch.agyHistoryHolds(prompt: brief, since: since, lines: [row(brief, since * 1000 - 5000)]))
+        #expect(!VmuxTeamLaunch.agyHistoryHolds(prompt: brief, since: since, lines: [row(brief + " more", since * 1000 + 357)]))
+        #expect(!VmuxTeamLaunch.agyHistoryHolds(prompt: brief, since: since, lines: ["{\"display\": ", ""]))
+        #expect(VmuxTeamLaunch.agyHistoryPath(home: "/Users/x") == "/Users/x/.gemini/antigravity-cli/history.jsonl")
+    }
+
     // MARK: Config and registry
 
     @Test("The team file gives the lead, the folder, the model by role and the full-use ceiling")

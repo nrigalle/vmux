@@ -51,6 +51,7 @@ lead = "LEAD-X"
 [models]
 builder = "claude claude-opus-5-5"
 helper = "codex gpt-6"
+gemini = "agy gemini-4-neon-low"
 [accounts]
 full_use = 0.95
 [watch]
@@ -612,7 +613,12 @@ class TeamCommandsTest(unittest.TestCase):
         given = self.cli("open", "NEW", "--model", "claude-sonnet-5-5", config=False)
         assert "no wrapper shim in this pane" in given.stderr
         codex = self.cli("open", "NEW", "--role", "helper")
-        assert "only claude seats open here" in codex.stderr
+        assert "only claude and agy seats open here" in codex.stderr
+        # An agy role needs the pane's agy shim; a Claude shim alone does not start it.
+        claude_shim = {"CMUX_CLAUDE_WRAPPER_SHIM": "/bin/sh"}
+        agy = self.cli("open", "NEW", "--role", "gemini", extra=claude_shim)
+        assert agy.returncode == 2
+        assert "no agy wrapper shim in this pane (CMUX_AGY_WRAPPER_SHIM)" in agy.stderr
         assert "surface.split" not in self.methods()
 
     # MARK: TEAM-REVIEW counter-examples (the reviewer's inputs), then round 2 additions

@@ -18,8 +18,10 @@ extension CMUXCLI {
     /// caller (its pane's seat, else `TEAM_SEAT`) is recorded as its parent. Refused before any
     /// pane below 15 GiB free disk or the team's free-memory floor (``vmuxTeamOpenGate(files:)``).
     /// A seat whose brief is not confirmed is still recorded (its pane runs an agent), so a
-    /// second open is refused instead of starting another (TEAM-REVIEW finding 5). Cost: one
-    /// split, one respawn, then a poll of the hook store every 0.5 s until the brief shows.
+    /// second open is refused instead of starting another (TEAM-REVIEW finding 5). A role whose
+    /// agent is `agy` opens an Antigravity seat: the pane's agy shim, no Claude account, confirmed
+    /// by the antigravity hook store and agy's prompt history. Cost: one split, one respawn, then
+    /// a poll of the hook store every 0.5 s until the brief shows.
     ///
     /// Gate G2 (unit 3), before any pane or write: a brief that is missing or empty, a name an
     /// open seat holds unless the app says its pane is gone (``VmuxTeamSeats/nameRefusal(seat:recorded:probe:)``),
@@ -31,8 +33,9 @@ extension CMUXCLI {
     /// the team's lead (``VmuxTeamFolder/found(caller:stableSurfaceID:workspaceID:surfaceID:when:kind:)``);
     /// the seat is recorded with its kind, its parent (the caller, else the lead) and its
     /// automatic unit (named after it, checked by its parent), in one locked append; its stable
-    /// pane id gets a `by-pane` record. `--kind` takes only `claude` until unit 8; `--cwd` sets
-    /// the seat's working folder (default: the team folder, or for a store team the caller's).
+    /// pane id gets a `by-pane` record. `--kind` takes only `claude` until unit 8 (an agy seat
+    /// comes from its role and is recorded as `agy`); `--cwd` sets the seat's working folder
+    /// (default: the team folder, or for a store team the caller's).
     func runVmuxTeamOpen(words: [String], args: [String], files: VmuxTeamFiles, client: SocketClient) throws {
         let env = ProcessInfo.processInfo.environment
         guard let seat = words.first, VmuxLedger.isSeatName(seat) else { Self.vmuxTeamRefuse("open: usage cmux team open <SEAT> [--model <m> | --role <role>] [--brief <file>] [--kind claude] [--cwd <dir>]") }
@@ -47,9 +50,12 @@ extension CMUXCLI {
         }
         let role = optionValue(args, name: "--role") ?? VmuxLedger.none
         var chosen = optionValue(args, name: "--model")
+        // Claude seats by default; a role whose agent is agy (Antigravity) opens an agy seat.
+        var agent = "claude"
         if chosen == nil, role != VmuxLedger.none {
-            guard let (agent, roleModel) = files.config.model(role: role) else { Self.vmuxTeamRefuse("open \(seat): role '\(role)' has no model in [models] of the team file") }
-            guard agent == "claude" else { Self.vmuxTeamRefuse("open \(seat): only claude seats open here (role \(role) is \(agent))") }
+            guard let (roleAgent, roleModel) = files.config.model(role: role) else { Self.vmuxTeamRefuse("open \(seat): role '\(role)' has no model in [models] of the team file") }
+            guard ["claude", "agy"].contains(roleAgent) else { Self.vmuxTeamRefuse("open \(seat): only claude and agy seats open here (role \(role) is \(roleAgent))") }
+            agent = roleAgent
             chosen = roleModel
         }
         let model = chosen ?? files.config.model(role: "default")?.model ?? "opus"
@@ -63,7 +69,11 @@ extension CMUXCLI {
         guard !briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             Self.vmuxTeamRefuse("open \(seat): the brief \(brief) is empty: write the task in it first")
         }
-        guard let shim = env["CMUX_CLAUDE_WRAPPER_SHIM"], FileManager.default.isExecutableFile(atPath: shim) else {
+        let shimKey = agent == "agy" ? "CMUX_AGY_WRAPPER_SHIM" : "CMUX_CLAUDE_WRAPPER_SHIM"
+        guard let shim = env[shimKey], FileManager.default.isExecutableFile(atPath: shim) else {
+            if agent == "agy" {
+                Self.vmuxTeamRefuse("open \(seat): no agy wrapper shim in this pane (CMUX_AGY_WRAPPER_SHIM): Vmux would not track the seat; run it from a Vmux pane")
+            }
             Self.vmuxTeamRefuse("open \(seat): no wrapper shim in this pane (CMUX_CLAUDE_WRAPPER_SHIM): the account rotation would not see the seat; run it from a Vmux pane")
         }
         if let open = Self.vmuxTeamSeats(files)[seat], let flaw = VmuxTeamSeats.nameRefusal(seat: seat, recorded: open, probe: Self.vmuxTeamPaneProbe(open, client: client)) {
@@ -79,7 +89,8 @@ extension CMUXCLI {
             if parent == VmuxLedger.none { parent = lead }
         }
         let task = VmuxTeamFolder.task(fromBrief: briefText)
-        let account = try vmuxTeamAccount(seat: seat, model: model, files: files)
+        // The team account rule is Claude's; an agy seat runs on the person's Antigravity login.
+        let account = agent == "agy" ? nil : try vmuxTeamAccount(seat: seat, model: model, files: files)
         guard let workspace = try vmuxTeamWorkspace(args: args, files: files, client: client) else {
             Self.vmuxTeamRefuse("open \(seat): the team's workspace is not open (name \(files.config.name ?? "unset"))")
         }
@@ -104,35 +115,77 @@ extension CMUXCLI {
         let prompt = VmuxTeamLaunch.prompt(seat: seat, brief: brief, rules: FileManager.default.fileExists(atPath: rules) ? rules : nil, mailbox: files.mailbox(seat))
         let teamBin = files.folder + "/scripts/team-bin"
         let idleGate = files.config.idleGate || env["CMUX_TEAM_IDLE_GATE"] == "1"
-        let command = VmuxTeamLaunch.startCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, account: account,
-                                                  teamBin: FileManager.default.fileExists(atPath: teamBin) ? teamBin : nil, idleGate: idleGate, workdir: workdir)
+        let teamBinPath = FileManager.default.fileExists(atPath: teamBin) ? teamBin : nil
+        let command = agent == "agy"
+            ? VmuxTeamLaunch.agyStartCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, agyPath: Self.vmuxTeamAgyPath(files: files), teamBin: teamBinPath)
+            : VmuxTeamLaunch.startCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, account: account, teamBin: teamBinPath, idleGate: idleGate, workdir: workdir)
         let launchedAt = Date().timeIntervalSince1970
         _ = try client.sendV2(method: "surface.respawn", params: ["workspace_id": workspace, "surface_id": surface, "command": command, "focus": false])
-        guard let record = Self.vmuxTeamAwaitBrief(surface: surface, prompt: prompt, since: launchedAt, wait: Double(optionValue(args, name: "--timeout") ?? "") ?? Self.vmuxTeamLaunchWait) else {
+        let wait = Double(optionValue(args, name: "--timeout") ?? "") ?? Self.vmuxTeamLaunchWait
+        let confirmed = agent == "agy"
+            ? vmuxTeamAwaitAgy(surface: surface, prompt: prompt, since: launchedAt, wait: wait)
+            : Self.vmuxTeamAwaitBrief(surface: surface, prompt: prompt, since: launchedAt, wait: wait)
+        guard let record = confirmed else {
             // The pane may well run the seat's agent: record it, so it is listed, closable, and
             // never doubled by a second open; its mailbox stays unmarked (nothing proven read).
-            let live = Self.claudeSessionRecord(surfaceId: surface)
+            let live = agent == "agy" ? agySessionRecord(surfaceId: surface) : Self.claudeSessionRecord(surfaceId: surface)
             var entry = VmuxTeamSeat(seat: seat, workspaceID: workspace, surfaceID: surface, surfaceRef: ref, stableSurfaceID: live?.stableSurfaceId ?? VmuxLedger.none,
                                      role: role, model: model, account: account?.id ?? VmuxLedger.none, session: live?.sessionId ?? VmuxLedger.none, openedAt: VmuxTeamSeats.stamp())
             entry.parent = parent
-            entry.kind = kind
+            entry.kind = agent
             let unit = Self.vmuxTeamRegisterSeat(&entry, task: task, files: files)
             Self.vmuxTeamKeepWorkdir(workdir, seat: seat, files: files)
-            print("NOT CONFIRMED \(seat) on \(ref): its transcript does not hold the brief after the wait; recorded as open, \(unit) (close it with cmux team close \(seat) once looked at)")
+            let source = agent == "agy" ? "agy's prompt history" : "its transcript"
+            print("NOT CONFIRMED \(seat) on \(ref): \(source) does not hold the brief after the wait; recorded as open, \(unit) (close it with cmux team close \(seat) once looked at)")
             Darwin.exit(1)
         }
-        let process = Self.claudeSessionProcess(record)
-        let real = process?.environment?[ClaudeAccountStore.chosenVariable] ?? account?.id ?? "-"
+        let process = agent == "agy" ? nil : Self.claudeSessionProcess(record)
+        let real = agent == "agy" ? VmuxLedger.none : process?.environment?[ClaudeAccountStore.chosenVariable] ?? account?.id ?? "-"
         var entry = VmuxTeamSeat(seat: seat, workspaceID: record.workspaceId, surfaceID: record.surfaceId, surfaceRef: ref, stableSurfaceID: record.stableSurfaceId ?? VmuxLedger.none,
                                  role: role, model: model, account: real, session: record.sessionId, openedAt: VmuxTeamSeats.stamp())
         entry.parent = parent
-        entry.kind = kind
+        entry.kind = agent
         // The mailbox starts delivered: the brief already went in as the first message.
         Self.vmuxTeamMarkAllRead(seat: seat, files: files)
         let unit = Self.vmuxTeamRegisterSeat(&entry, task: task, files: files)
         Self.vmuxTeamKeepWorkdir(workdir, seat: seat, files: files)
         let repicked = account.map { $0.id != real } == true ? ", the rotation repicked \(account?.id ?? "-") to \(real)" : ""
-        print("OPENED \(seat) on \(ref) (claude \(model), account \(real), session \(record.sessionId)\(repicked)); parent \(parent), \(unit); team \(files.folder)")
+        print("OPENED \(seat) on \(ref) (\(agent) \(model), account \(real), session \(record.sessionId)\(repicked)); parent \(parent), \(unit); team \(files.folder)")
+    }
+
+    /// The real agy named by the team file (`[terminal] agy_bin`), when it is an executable: Vmux's
+    /// agy wrapper runs it as `CMUX_CUSTOM_ANTIGRAVITY_PATH` instead of searching PATH.
+    static func vmuxTeamAgyPath(files: VmuxTeamFiles) -> String? {
+        guard let value = files.config.values["terminal.agy_bin"] else { return nil }
+        let path = (value as NSString).expandingTildeInPath
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
+    /// The newest record of a pane in the antigravity hook store (Vmux's agy hooks write it at
+    /// SessionStart and on each prompt and stop), or nil. One locked read of the store.
+    func agySessionRecord(surfaceId: String) -> ClaudeHookSessionRecord? {
+        let env = ProcessInfo.processInfo.environment
+        let path = agentHookStatePath(sessionStoreSuffix: "antigravity", env: env)
+        let store = ClaudeHookSessionStore(processEnv: env.merging(["CMUX_CLAUDE_HOOK_STATE_PATH": path], uniquingKeysWith: { _, new in new }))
+        let sessions = (try? store.withLockedState(persist: false) { Array($0.sessions.values) }) ?? []
+        return sessions.filter { $0.surfaceId.caseInsensitiveCompare(surfaceId) == .orderedSame }.max { $0.updatedAt < $1.updatedAt }
+    }
+
+    /// Waits for agy in the pane: its hook record and the brief in agy's prompt history, written
+    /// since the launch (agy keeps no per-session transcript the CLI reads); the record, or nil
+    /// after `wait` seconds. Polls every 0.5 s; each poll reads at most 256 KiB of the history.
+    func vmuxTeamAwaitAgy(surface: String, prompt: String, since: Double, wait: Double) -> ClaudeHookSessionRecord? {
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let history = VmuxTeamLaunch.agyHistoryPath(home: home)
+        let deadline = Date().addingTimeInterval(wait)
+        repeat {
+            if let record = agySessionRecord(surfaceId: surface),
+               VmuxTeamLaunch.agyHistoryHolds(prompt: prompt, since: since, lines: ClaudeUsageReader.tailLines(ofFileAt: history, maxBytes: 262_144)) {
+                return record
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        } while Date() < deadline
+        return nil
     }
 
     /// Records an opened seat in one locked append: its automatic unit when it can have one

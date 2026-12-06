@@ -40,10 +40,62 @@ public enum VmuxTeamLaunch {
     /// The full `surface.respawn` command: the login shell (`$SHELL -l -i -c`) running
     /// ``innerCommand(folder:seat:model:prompt:account:teamBin:)`` under `/bin/sh -c`.
     public static func startCommand(folder: String, seat: String, model: String, prompt: String, account: ClaudeAccount?, teamBin: String?, idleGate: Bool = false, workdir: String? = nil) -> String {
+        launch(innerCommand(folder: folder, seat: seat, model: model, prompt: prompt, account: account, teamBin: teamBin, idleGate: idleGate, workdir: workdir))
+    }
+
+    /// Wraps a POSIX inner command for `surface.respawn`: the login shell (`$SHELL -l -i -c`)
+    /// runs it under `/bin/sh -c`, so any login shell works.
+    static func launch(_ innerCommand: String) -> String {
         let quote = ClaudeAccountStore.shellQuote
-        let inner = "/bin/sh -c " + quote(innerCommand(folder: folder, seat: seat, model: model, prompt: prompt, account: account, teamBin: teamBin, idleGate: idleGate, workdir: workdir))
+        let inner = "/bin/sh -c " + quote(innerCommand)
         let launcher = #"exec "${SHELL:-/bin/zsh}" -l -i -c "$1""#
         return "/bin/sh -c " + quote(launcher) + " vmux-team-open " + quote(inner)
+    }
+
+    // MARK: Antigravity (agy) seats
+
+    /// The POSIX text that starts an agy seat, like ``innerCommand(folder:seat:model:prompt:account:teamBin:idleGate:)``
+    /// but through the pane's agy shim `$CMUX_AGY_WRAPPER_SHIM` (Vmux's agy wrapper installs its
+    /// status hooks and records the launch) and with no Claude account. `agyPath`, when given, is
+    /// the real agy, passed to the wrapper as `CMUX_CUSTOM_ANTIGRAVITY_PATH`. The team folder is
+    /// trusted for this session only (`--settings`, never saved), so agy's trust dialog does not
+    /// stop the launch; the brief is the first prompt (`-i`, agy stays interactive).
+    public static func agyInnerCommand(folder: String, seat: String, model: String, prompt: String, agyPath: String?, teamBin: String?) -> String {
+        let quote = ClaudeAccountStore.shellQuote
+        var text = "cd \(quote(folder)) || exit 1; "
+        text += "export TEAM_SEAT=\(quote(seat)) VMUX_TEAM_FOLDER=\(quote(folder)); "
+        if let agyPath { text += "export CMUX_CUSTOM_ANTIGRAVITY_PATH=\(quote(agyPath)); " }
+        if let teamBin { text += "export PATH=\(quote(teamBin))\":$PATH\"; " }
+        text += #"exec "${CMUX_AGY_WRAPPER_SHIM:?no agy wrapper shim in this pane}" --model "#
+        return text + quote(model) + " --dangerously-skip-permissions --settings " + quote(agyTrust(folder: folder)) + " -i " + quote(prompt)
+    }
+
+    /// The full `surface.respawn` command of an agy seat (see ``agyInnerCommand(folder:seat:model:prompt:agyPath:teamBin:)``).
+    public static func agyStartCommand(folder: String, seat: String, model: String, prompt: String, agyPath: String?, teamBin: String?) -> String {
+        launch(agyInnerCommand(folder: folder, seat: seat, model: model, prompt: prompt, agyPath: agyPath, teamBin: teamBin))
+    }
+
+    /// agy's session-only settings that trust the team folder: `{"trustedWorkspaces":["<folder>"]}`.
+    static func agyTrust(folder: String) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: ["trustedWorkspaces": [folder]], options: [.withoutEscapingSlashes])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// agy's prompt history under a home folder: one JSON line per prompt agy accepted.
+    public static func agyHistoryPath(home: String) -> String {
+        home + "/.gemini/antigravity-cli/history.jsonl"
+    }
+
+    /// Whether agy's prompt history lines hold `prompt` as accepted at or after `since` (epoch
+    /// seconds). agy 1.5.24 appends `{"display": <prompt>, "timestamp": <ms>, "workspace":
+    /// <folder>}` per prompt; only the exact prompt counts and other lines are skipped. O(lines).
+    public static func agyHistoryHolds(prompt: String, since: Double, lines: [String]) -> Bool {
+        lines.contains { line in
+            guard let row = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+                  row["display"] as? String == prompt,
+                  let milliseconds = (row["timestamp"] as? NSNumber)?.doubleValue else { return false }
+            return milliseconds / 1000 >= since
+        }
     }
 
     /// The owner's floor of free disk for any new seat or build, GiB (6 Dec 2026).
