@@ -346,15 +346,74 @@ struct VmuxTeamCommandTests {
         #expect(open(60, [50, 61], 67) == nil)
         #expect(open(60, [], 67) == nil)
         #expect(open(60, [50, 61], 14.9) == "14.9 GiB of disk free, below the 15 GiB floor: free space first")
-        #expect(open(45, [], 67) == "free memory 45 % now; it must be above 45 %")
-        #expect(open(60, [50, 40], 67) == "free memory 60 % now, lowest of the last 2 readings 40 %; it must be above 45 %")
+        #expect(open(45, [], 67) == "free memory 45 % now; it must be above the 45 % floor (team.toml [watch] open_floor_percent, default 10)")
+        #expect(open(60, [50, 40], 67) == "free memory 60 % now, lowest of the last 2 readings 40 %; it must be above the 45 % floor (team.toml [watch] open_floor_percent, default 10)")
         #expect(open(nil, [], 67)?.contains("could not be read") == true)
         #expect(open(60, nil, 67)?.contains("trend log could not be read") == true)
         #expect(open(60, [], nil) == "the free disk could not be read")
         // A team may raise the disk floor, never lower it under the owner's 15 GiB.
         #expect(VmuxTeamConfig.parse("[watch]\nopen_min_free_disk_gib = 5\n").diskFloorGiB == 15)
         #expect(VmuxTeamConfig.parse("[watch]\nopen_min_free_disk_gib = 40\n").diskFloorGiB == 40)
-        #expect(VmuxTeamConfig.parse("[watch]\nopen_floor_percent = 10\nopen_floor_readings = 3\n").memoryFloor == 10)
+        #expect(VmuxTeamConfig.parse("[watch]\nopen_floor_percent = 30\nopen_floor_readings = 3\n").memoryFloor == 30)
+    }
+
+    @Test("Counter-example (TEAM-REVIEW round 2 note): with no open_floor_percent the floor is 10 %, and a refusal says how to set it")
+    func openMemoryFloorDefault() {
+        #expect(VmuxTeamConfig.parse("[team]\nlead = \"L\"\n").memoryFloor == 10)
+        let refusal = VmuxTeamLaunch.openRefusal(liveFree: 8, trend: [], memoryFloor: 10, freeDiskGiB: 67, diskFloorGiB: 15)
+        #expect(refusal == "free memory 8 % now; it must be above the 10 % floor (team.toml [watch] open_floor_percent, default 10)")
+    }
+
+    // MARK: Caller proof
+
+    /// A pane process chain as Vmux starts it: the agent's tool shell (no terminal), the agent
+    /// (readable, names its pane), `sh` and `login` (unreadable), then the app.
+    private func chain(agent: String?, terminal: String? = "ttys008", app: Int32 = 700, below: [VmuxTeamCallerProof.Ancestor] = []) -> [VmuxTeamCallerProof.Ancestor] {
+        below + [
+            .init(pid: 10, surface: nil, terminal: nil),
+            .init(pid: 11, surface: agent, terminal: terminal),
+            .init(pid: 12, surface: nil, terminal: terminal),
+            .init(pid: 13, surface: nil, terminal: terminal),
+            .init(pid: app, surface: nil, terminal: nil),
+        ]
+    }
+
+    @Test("Counter-example (TEAM-REVIEW round 2, HIGH): a respawned pane has no terminal in the tree; its agent's own environment proves it")
+    func callerProvenByTheAgentsEnvironment() {
+        let tree = [VmuxTeamCallerProof.Pane(surface: "P1S", title: "P1", tty: ""), .init(surface: "XS", title: "X", tty: "")]
+        #expect(VmuxTeamCallerProof.pane(ancestors: chain(agent: "p1s"), app: 700, terminal: "ttys008", panes: tree) == .pane("P1S"))
+        // A process started under X's agent with P1's id is not P1: the topmost one decides.
+        let forged = chain(agent: "XS", below: [.init(pid: 9, surface: "P1S", terminal: nil)])
+        #expect(VmuxTeamCallerProof.pane(ancestors: forged, app: 700, terminal: "ttys008", panes: tree) == .pane("XS"))
+        // A chain that does not reach the app (detached, adopted by launchd) proves nothing.
+        let detached = [VmuxTeamCallerProof.Ancestor(pid: 9, surface: "P1S", terminal: nil), .init(pid: 1, surface: nil, terminal: nil)]
+        #expect(VmuxTeamCallerProof.pane(ancestors: detached, app: 700, terminal: nil, panes: tree)
+            == .unproven("this command does not run under the app, and it has no terminal"))
+        #expect(VmuxTeamCallerProof.pane(ancestors: chain(agent: "P1S"), app: nil, terminal: "ttys008", panes: tree)
+            == .unproven("the app's process is not known, and no pane has its terminal ttys008"))
+        // An id the tree does not show falls back to the terminal.
+        let gone = [VmuxTeamCallerProof.Pane(surface: "XS", title: "X", tty: "ttys008")]
+        #expect(VmuxTeamCallerProof.pane(ancestors: chain(agent: "P1S"), app: 700, terminal: "ttys008", panes: gone) == .pane("XS"))
+    }
+
+    @Test("Counter-example: the tree's terminal for the proven pane cross-checks the agent's; a mismatch is refused, a missing one is not")
+    func callerTerminalCrossCheck() {
+        let tree = [VmuxTeamCallerProof.Pane(surface: "P1S", title: "P1", tty: "ttys008")]
+        #expect(VmuxTeamCallerProof.pane(ancestors: chain(agent: "P1S", terminal: "ttys010"), app: 700, terminal: "ttys010", panes: tree)
+            == .refused("process 11 above this command names pane P1, whose terminal is ttys008 in the app's tree, but it runs on ttys010"))
+        #expect(VmuxTeamCallerProof.pane(ancestors: chain(agent: "P1S", terminal: nil), app: 700, terminal: nil, panes: tree) == .pane("P1S"))
+        #expect(VmuxTeamCallerProof.pane(ancestors: chain(agent: "P1S"), app: 700, terminal: "ttys008", panes: tree) == .pane("P1S"))
+    }
+
+    @Test("Counter-example (TEAM-REVIEW round 2, LOW): one terminal named by two panes is refused by name unless an agent names the pane")
+    func callerTerminalNamedTwice() {
+        let tree = [VmuxTeamCallerProof.Pane(surface: "XS", title: "X", tty: "ttys019"), .init(surface: "AS", title: "A", tty: "ttys019")]
+        let noAgent = [VmuxTeamCallerProof.Ancestor(pid: 700, surface: nil, terminal: nil)]
+        #expect(VmuxTeamCallerProof.pane(ancestors: noAgent, app: 700, terminal: "ttys019", panes: tree)
+            == .refused("terminal ttys019 is named by 2 panes (X, A) and no process above this command names its pane: which one runs this command is not proven"))
+        #expect(VmuxTeamCallerProof.pane(ancestors: chain(agent: "AS", terminal: "ttys019"), app: 700, terminal: "ttys019", panes: tree) == .pane("AS"))
+        let one = [VmuxTeamCallerProof.Pane(surface: "AS", title: "", tty: "ttys019")]
+        #expect(VmuxTeamCallerProof.pane(ancestors: noAgent, app: 700, terminal: "ttys019", panes: one) == .pane("AS"))
     }
 
     @Test("Counter-example (TEAM-REVIEW 9): the idle gate is off unless the team opts in; the start command exports it only then")

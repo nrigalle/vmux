@@ -14,6 +14,7 @@ once; the wait and clock tests sleep a few seconds by design.
 from __future__ import annotations
 
 import os
+import sys
 import json
 import time
 import fcntl
@@ -27,6 +28,13 @@ from pathlib import Path
 from typing import cast, final, override
 from concurrent.futures import ThreadPoolExecutor
 
+# A fake agent process: starts its child with the given pane id, returns its exit code.
+FAKE_AGENT = (
+    "import os, subprocess, sys\n"
+    "os.environ['CMUX_SURFACE_ID'] = sys.argv[1]\n"
+    "sys.exit(subprocess.call(sys.argv[2:]))\n"
+)
+PYTHON: str = sys.executable
 WAKE_WAIT_S = 15.0
 PARALLEL = 40
 BODY = "x" * 200
@@ -166,8 +174,15 @@ class TeamCommandsTest(unittest.TestCase):
         config: bool = True,
         cwd: Path | None = None,
         extra: dict[str, str] | None = None,
+        agents: tuple[str, ...] = (),
     ) -> subprocess.CompletedProcess[str]:
-        """Run the CLI on the fake socket, with the team file or none, empty stores."""
+        """Run the CLI on the fake socket, with the team file or none, empty stores.
+
+        `agents` puts fake agent processes between this test (the app: it serves the
+        socket) and the CLI, outermost first, each started with that pane id in its own
+        environment, as Vmux starts a pane's agent; the CLI itself gets the last one,
+        unless `extra` forges another.
+        """
         keep = ("PATH", "HOME", "TMPDIR", "USER", "LANG")
         environment = {key: os.environ[key] for key in keep if key in os.environ}
         environment |= extra or {}
@@ -182,8 +197,16 @@ class TeamCommandsTest(unittest.TestCase):
             ["--config", str(self.config)] if config else ["--folder", str(self.team)]
         )
         command = [os.environ["CMUX_CLI_BIN"], "--socket", str(self.tmp / "app.sock")]
+        command = [*command, "team", words[0], *team, *words[1:]]
+        if agents:
+            # Agent k starts its child with the next pane id; the last one starts
+            # the CLI with the CLI's own id (a forged one, if any). Innermost first.
+            own_id = environment.get("CMUX_SURFACE_ID", agents[-1])
+            for child_id in reversed([*agents[1:], own_id]):
+                command = [PYTHON, "-I", "-c", FAKE_AGENT, child_id, *command]
+            environment["CMUX_SURFACE_ID"] = agents[0]
         return subprocess.run(
-            [*command, "team", words[0], *team, *words[1:]],
+            command,
             env=environment,
             cwd=cwd,
             capture_output=True,
@@ -214,16 +237,25 @@ class TeamCommandsTest(unittest.TestCase):
         with (self.team / "state" / "seats.tsv").open("a", encoding="utf-8") as book:
             _ = book.write("\t".join(cells) + "\n")
 
-    def panes(self, *panes: tuple[str, str]) -> None:
-        """Answer system.tree with (surface, title) panes; the first is the caller's."""
-        tty = caller_tty()
-        assert tty, "no terminal above this test: the caller cannot be placed in a pane"
+    def panes(
+        self, *panes: tuple[str, str], on_terminal: tuple[int, ...] = (0,)
+    ) -> None:
+        """Answer system.tree with (surface, title) panes.
+
+        The panes at the `on_terminal` indexes get this test's terminal (the first
+        one by default, the caller's); `()` gives none, as for respawned panes.
+        """
+        tty = caller_tty() if on_terminal else ""
+        assert tty or not on_terminal, "no terminal above this test to name"
         rows = [
-            {"id": surface, "ref": f"surface:{index}", "title": title, "tty": ""}
+            {
+                "id": surface,
+                "ref": f"surface:{index}",
+                "title": title,
+                "tty": tty if index in on_terminal else "",
+            }
             for index, (surface, title) in enumerate(panes)
         ]
-        if rows:
-            rows[0]["tty"] = tty
         workspace = {"id": WORKSPACE, "panes": [{"surfaces": rows}]}
         self.answers["system.tree"] = {"windows": [{"workspaces": [workspace]}]}
 
@@ -707,7 +739,8 @@ class TeamCommandsTest(unittest.TestCase):
         )
         memory = self.cli("open", "NEW", seat="O", extra=launch)
         assert memory.returncode == 2
-        assert "it must be above 100 %" in memory.stderr
+        floor = "it must be above the 100 % floor (team.toml [watch] open_floor_percent"
+        assert floor in memory.stderr, memory.stderr
         assert "surface.split" not in self.methods()
 
     def test_review_6_after_cycle_and_untellable_seats_are_refused(self):
@@ -773,6 +806,72 @@ class TeamCommandsTest(unittest.TestCase):
         self.panes((CHILD_A, "A"))
         allowed = self.cli("close", "B", seat="A")
         assert allowed.returncode == 0, allowed.stdout + allowed.stderr
+
+    def test_round3_1_a_lead_closes_its_own_helper_in_a_respawned_pane(self):
+        """TEAM-REVIEW round 2 HIGH, live: P1 opened C1, then P1's close was refused.
+
+        Respawned panes: the tree names no terminal. P1's agent names its pane in its
+        own environment, which proves P1 even without TEAM_SEAT (a rotation relaunch
+        drops it). A stranger posing as P1, a forged id under the stranger's agent and
+        the stranger's bare call are refused.
+        """
+        _ = (self.team / "briefs" / "C1.md").write_text("brief", encoding="utf-8")
+        self.register("P1", surface=CHILD_A)
+        self.register("X", surface=CHILD_C)
+        self.panes((CHILD_A, "P1"), (CHILD_C, "X"), on_terminal=())
+        split = {"surface_id": CHILD_B, "surface_ref": "surface:42"}
+        self.answers["surface.split"] = split
+        launch = {
+            "CMUX_CLAUDE_WRAPPER_SHIM": "/usr/bin/true",
+            "CMUX_WORKSPACE_ID": WORKSPACE,
+        }
+        opened = self.cli(
+            "open", "C1", "--timeout", "1", seat="P1", extra=launch, agents=(CHILD_A,)
+        )
+        assert "recorded as open" in opened.stdout, opened.stdout + opened.stderr
+        rows = (self.team / "state" / "seats.tsv").read_text().splitlines()
+        assert rows[-1].split("\t")[1] == "C1"
+        assert rows[-1].split("\t")[-1] == "P1"
+        (self.team / "seats" / "C1").mkdir(exist_ok=True)
+        _ = (self.team / "seats/C1/HANDOVER.md").write_text("done\n", encoding="utf-8")
+        forged = {"CMUX_SURFACE_ID": CHILD_A}
+        posing = self.cli("close", "C1", seat="P1", extra=forged, agents=(CHILD_C,))
+        assert posing.returncode == 2
+        assert "TEAM_SEAT is P1, but this command runs in X's pane" in posing.stderr
+        below = self.cli("close", "C1", seat="P1", agents=(CHILD_C, CHILD_A))
+        assert below.returncode == 2
+        assert "runs in X's pane" in below.stderr, below.stderr
+        bare = self.cli("close", "C1", seat="", agents=(CHILD_C,))
+        assert bare.returncode == 2
+        assert "C1 was opened by P1, not by X" in bare.stderr, bare.stderr
+        assert "surface.close" not in self.methods()
+        closed = self.cli("close", "C1", seat="", agents=(CHILD_A,))
+        assert closed.returncode == 0, closed.stdout + closed.stderr
+        assert "CLOSED C1" in closed.stdout
+
+    def test_round3_2_one_terminal_named_twice_is_never_the_first_pane(self):
+        """TEAM-REVIEW round 2 LOW: the tree named one terminal for two panes.
+
+        Same inputs as the reviewer's case. Without an agent naming the pane, A is
+        refused by name, never taken for X; with A's agent above it, A closes B.
+        """
+        self.register("X", surface=CHILD_C)
+        self.register("A", surface=CHILD_A)
+        self.register("B", parent="A", surface=CHILD_B)
+        _ = (self.team / "seats/B/HANDOVER.md").write_text("done\n", encoding="utf-8")
+        self.panes((CHILD_C, "X"), (CHILD_A, "A"), (CHILD_B, "B"), on_terminal=(0, 1))
+        unproven = self.cli("close", "B", seat="A")
+        assert unproven.returncode == 2
+        assert "is named by 2 panes (X, A)" in unproven.stderr, unproven.stderr
+        assert "X's pane" not in unproven.stderr
+        closed = self.cli("close", "B", seat="A", agents=(CHILD_A,))
+        assert closed.returncode == 0, closed.stdout + closed.stderr
+
+    def test_round3_3_usage_says_the_open_floors(self):
+        """TEAM-REVIEW round 2 note: the usage names both open floors and their keys."""
+        usage = self.cli("help").stdout
+        assert "15 GiB" in usage
+        assert "[watch] open_floor_percent, default 10" in usage
 
     def test_review_10_stalled_unit_reads_as_given_and_wakes_once(self):
         """TEAM-REVIEW 10: first=0.05 prints 0.05; watch tells builder and lead once."""

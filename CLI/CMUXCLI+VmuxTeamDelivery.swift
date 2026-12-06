@@ -41,6 +41,8 @@ struct VmuxTeamDelivery {
 struct VmuxTeamCaller {
     var seat: String?
     var proven: Bool
+    /// Why the claim is not proven, for a refusal that needs a proof; nil when proven.
+    var why: String?
 }
 
 extension CMUXCLI {
@@ -277,40 +279,90 @@ extension CMUXCLI {
 
     // MARK: Caller
 
+    /// One process's kernel record; nil when it is gone.
+    static func vmuxTeamProcess(_ pid: pid_t) -> kinfo_proc? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.size
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        return info
+    }
+
+    /// A process's controlling terminal (`ttys012`); nil when it has none.
+    static func vmuxTeamTerminal(of info: kinfo_proc) -> String? {
+        let device = info.kp_eproc.e_tdev
+        guard device != -1, device != 0, let name = devname(device, S_IFCHR) else { return nil }
+        return String(cString: name)
+    }
+
     /// The controlling terminal of the nearest process from this one up that has one: an
     /// agent's tool shell has none (it runs in its own session), the agent itself holds its
     /// pane's. Nil when no ancestor has a terminal (a detached process). O(depth) sysctl calls.
     static func vmuxTeamControllingTTY() -> String? {
         var pid = getpid()
         for _ in 0..<64 where pid > 1 {
-            var info = kinfo_proc()
-            var size = MemoryLayout<kinfo_proc>.size
-            var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-            guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
-            if info.kp_eproc.e_tdev != -1, let name = devname(info.kp_eproc.e_tdev, S_IFCHR) {
-                return String(cString: name)
-            }
+            guard let info = vmuxTeamProcess(pid) else { return nil }
+            if let name = vmuxTeamTerminal(of: info) { return name }
             pid = info.kp_eproc.e_ppid
         }
         return nil
     }
 
-    /// Who runs this command. Proven: the seat registered on the pane whose terminal this
-    /// process runs under, else that pane's title when it is a seat name (a seat the scripts
-    /// opened). Otherwise the `TEAM_SEAT` claim, unproven, or nobody (the person). A claim the
-    /// pane contradicts is refused (exit 2): TEAM-REVIEW finding 8, a stranger naming the
-    /// parent closed the child. Costs one `system.tree` read.
+    /// The app's pid: the peer of its socket (`LOCAL_PEERPID`). Nil when the client is not on
+    /// a local socket (a relay) or the kernel does not say.
+    static func vmuxTeamAppPID(client: SocketClient) -> pid_t? {
+        if client.socketFD < 0 { try? client.connect() }
+        guard client.socketFD >= 0 else { return nil }
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(client.socketFD, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 0 else { return nil }
+        return pid
+    }
+
+    /// The processes from this one's parent up to the app (or to the first without a parent),
+    /// each with the pane id of its own environment and its terminal. Only `CMUX_SURFACE_ID`
+    /// is kept from an environment: the rest holds secrets. O(depth) sysctl calls, a few ms.
+    static func vmuxTeamAncestors(app: pid_t?) -> [VmuxTeamCallerProof.Ancestor] {
+        let key = ClaudeAccountProcessIdentity.surfaceVariable
+        var chain: [VmuxTeamCallerProof.Ancestor] = []
+        var pid = getppid()
+        for _ in 0..<64 where pid > 0 {
+            guard let info = vmuxTeamProcess(pid) else { break }
+            let surface = ClaudeAccountProcessIdentity.readArguments(of: pid, keeping: [key])?.environment[key]
+            chain.append(.init(pid: pid, surface: surface, terminal: vmuxTeamTerminal(of: info)))
+            if pid == app || pid == 1 { break }
+            pid = info.kp_eproc.e_ppid
+        }
+        return chain
+    }
+
+    /// Who runs this command: the seat of the pane it runs in, proven by the environment of
+    /// the agent above it, else by its terminal (``VmuxTeamCallerProof``); the seat is the one
+    /// registered on that pane, else the pane's title when it is a seat name (a seat the
+    /// scripts opened). Otherwise the `TEAM_SEAT` claim, unproven with the reason, or nobody
+    /// (the person). Refused, exit 2: a claim the pane contradicts (TEAM-REVIEW round 1,
+    /// finding 8), and a pane that cannot be told (one terminal for two panes, an agent on
+    /// another terminal than its pane's; round 2). Costs one `system.tree` read, one snapshot
+    /// read and O(depth) process reads.
     /// Team store (unit 1): the claim may also come from the pane's `by-pane` record, and the
     /// team's lead pane (its `lead` row, found again by stable pane id) proves the lead.
     func vmuxTeamCaller(seats: [String: VmuxTeamSeat], client: SocketClient, files: VmuxTeamFiles) -> VmuxTeamCaller {
         let claim = Self.vmuxTeamClaimedSeat(files)
-        var proven: String?
-        if let tty = Self.vmuxTeamControllingTTY(), let pane = Self.vmuxTeamPanes(client: client).first(where: { $0.tty == tty }) {
-            let lead = files.store.readSnapshot()?.lead.flatMap { $0.stableSurfaceID == VmuxLedger.none ? nil : $0 }
-            let registered = (Array(seats.values) + (lead.map { [$0] } ?? [])).first { Self.vmuxTeamTarget($0).surface.caseInsensitiveCompare(pane.surface) == .orderedSame }
-            proven = registered?.seat ?? (VmuxLedger.isSeatName(pane.title) ? pane.title : nil)
+        let tree = Self.vmuxTeamPanes(client: client)
+        let app = Self.vmuxTeamAppPID(client: client)
+        let panes = tree.map { VmuxTeamCallerProof.Pane(surface: $0.surface, title: $0.title, tty: $0.tty) }
+        let surface: String
+        switch VmuxTeamCallerProof.pane(ancestors: Self.vmuxTeamAncestors(app: app), app: app, terminal: Self.vmuxTeamControllingTTY(), panes: panes) {
+        case .refused(let why): Self.vmuxTeamRefuse(why)
+        case .unproven(let why): return VmuxTeamCaller(seat: claim, proven: false, why: why)
+        case .pane(let id): surface = id
         }
-        guard let proven else { return VmuxTeamCaller(seat: claim, proven: false) }
+        let pane = tree.first { $0.surface == surface }
+        let lead = files.store.readSnapshot()?.lead.flatMap { $0.stableSurfaceID == VmuxLedger.none ? nil : $0 }
+        let registered = (Array(seats.values) + (lead.map { [$0] } ?? [])).first { Self.vmuxTeamTarget($0).surface.caseInsensitiveCompare(surface) == .orderedSame }
+        guard let proven = registered?.seat ?? pane.flatMap({ VmuxLedger.isSeatName($0.title) ? $0.title : nil }) else {
+            return VmuxTeamCaller(seat: claim, proven: false, why: "this command runs in pane \(pane?.ref ?? surface), which holds no seat")
+        }
         if let claim, claim != proven {
             Self.vmuxTeamRefuse("TEAM_SEAT is \(claim), but this command runs in \(proven)'s pane")
         }

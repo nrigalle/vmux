@@ -76,7 +76,8 @@ public enum VmuxTeamLaunch {
         let lowest = trend.min()
         if liveFree <= memoryFloor || (lowest.map { $0 <= memoryFloor } ?? false) {
             let history = lowest.map { ", lowest of the last \(trend.count) readings \($0) %" } ?? ""
-            return "free memory \(liveFree) % now\(history); it must be above \(memoryFloor) %"
+            return "free memory \(liveFree) % now\(history); it must be above the \(memoryFloor) % floor "
+                + "(team.toml [watch] open_floor_percent, default \(VmuxTeamConfig.defaultMemoryFloor))"
         }
         return nil
     }

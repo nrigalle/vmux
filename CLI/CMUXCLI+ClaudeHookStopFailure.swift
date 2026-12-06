@@ -1472,6 +1472,7 @@ extension CMUXCLI {
     usage: cmux team start --plan <file> [--config <team.toml>] [--no-opus-on-fable-limit] | stop | status | label
            cmux team open <SEAT> [--model <m> | --role <role>] [--brief <file>] [--kind claude] [--cwd <dir>] [--workspace <id>] [--timeout <s>]
                 (the first open from a pane makes it the team's lead; the seat gets a unit named after it)
+                (refused under 15 GiB free disk, or at or under the memory floor: [watch] open_floor_percent, default 10 %)
            cmux team send <SEAT> <text> [--if-idle] [--wait [--timeout <s>]]   (a mailbox line, then deliver)
            cmux team wait [--children any|all|<SEAT>] [--timeout <s>]          (returns on a child's news)
            cmux team deliver <SEAT>          (types the undelivered mailbox lines once, proven)
