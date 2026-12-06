@@ -6,11 +6,15 @@ import Foundation
 // hash, proof, note.
 //
 // `spec` opens a unit and names its seats in the note (`builder=A checkers=B,C lander=D`, then
-// free words; the lander is the team's lead when not named, nobody with `lander=-`). The builder
+// free words; the lander is the lead when not named, nobody with `lander=-`). The builder
 // logs `start`, then `staged` with the exact hash; each checker `cleared` or `held` on that hash;
 // the lander `landed`. A new staged hash voids every verdict. `decide` hands the unit to the lead
 // until `decided`, except a question on a hash every checker cleared (it stays owed to its
 // lander). `dropped` closes it. A unit without a lander closes when every checker cleared it.
+// `after=u1,u2` in a spec makes a unit wait for those units: it is ready (and its builder told)
+// once each of them landed or closed done; `start` is refused before that.
+// No role is imposed: "the lead" of a unit is the team's configured lead when there is one, else
+// the seat that opened the unit (its `spec` author).
 //
 // Pure: nothing is read or written here. Replay is O(lines) time and O(units) memory; judging
 // or applying one new line after it is O(checkers).
@@ -54,6 +58,8 @@ public struct VmuxLedgerUnit: Equatable, Sendable {
     public var digest = VmuxLedger.none
     public var started = false
     public var checkers: [String] = []
+    /// The units this one waits for (`after=` in its spec).
+    public var after: [String] = []
     /// Each checker's word (`cleared` or `held`) on the staged hash.
     public var verdicts: [String: String] = [:]
 
@@ -85,8 +91,9 @@ public struct VmuxLedger: Sendable {
     /// The old name of the lead in the team scripts: never a seat that holds a role.
     static let formerLead = "LEAD"
 
-    /// The team's lead: it answers `decide`, may drop any unit, and is the default lander.
-    public let lead: String
+    /// The configured lead, nil when none: it answers `decide`, may drop any unit, and is the
+    /// default lander. Without one, each unit's opener does that for its own unit.
+    public let lead: String?
     /// The command the orders name for logging an event (`cmux team ledger`).
     public let command: String
     public private(set) var units: [String: VmuxLedgerUnit] = [:]
@@ -94,7 +101,7 @@ public struct VmuxLedger: Sendable {
     public private(set) var order: [String] = []
 
     /// An empty ledger for a team led by `lead`.
-    public init(lead: String, command: String = "cmux team ledger") {
+    public init(lead: String?, command: String = "cmux team ledger") {
         self.lead = lead
         self.command = command
     }
@@ -116,13 +123,17 @@ public struct VmuxLedger: Sendable {
     }
 
     /// Every unit's state after `lines`, in their order.
-    public static func replay(_ lines: [VmuxLedgerLine], lead: String) -> VmuxLedger {
+    public static func replay(_ lines: [VmuxLedgerLine], lead: String?) -> VmuxLedger {
         var ledger = VmuxLedger(lead: lead)
         for line in lines { _ = ledger.apply(line) }
         return ledger
     }
 
     // MARK: State
+
+    /// Who answers this unit's questions and lands it by default: the configured lead, else
+    /// the seat that opened it.
+    public func leadOf(_ unit: VmuxLedgerUnit) -> String { lead ?? unit.author }
 
     /// The unit's present state: spec, started, staged, held, cleared, decide, or how it closed.
     public func phase(_ unit: VmuxLedgerUnit) -> String {
@@ -137,15 +148,33 @@ public struct VmuxLedger: Sendable {
     public func waitsOn(_ unit: VmuxLedgerUnit) -> [String] {
         guard unit.closed.isEmpty else { return [] }
         switch phase(unit) {
-        case "decide": return [lead]
+        case "decide": return [leadOf(unit)]
         case "staged": return unit.checkers.filter { unit.verdicts[$0] == nil }
-        case "cleared": return unit.asked.isEmpty ? [unit.lander] : [unit.lander, lead]
+        case "cleared": return unit.asked.isEmpty ? [unit.lander] : [unit.lander, leadOf(unit)]
         default: return [unit.builder]
         }
     }
 
     /// The open units, in ledger order.
     public var openUnits: [VmuxLedgerUnit] { order.compactMap { units[$0] }.filter { $0.closed.isEmpty } }
+
+    /// The units an open unit still waits for: each `after=` unit not landed or done (a
+    /// dropped or unknown one waits for ever and is named so). Empty when it may start.
+    public func blockers(_ unit: VmuxLedgerUnit) -> [String] {
+        unit.after.compactMap { name in
+            guard let other = units[name] else { return "\(name) (no such unit)" }
+            switch other.closed {
+            case "landed", "done": return nil
+            case "": return "\(name) (\(phase(other)))"
+            default: return "\(name) (\(other.closed))"
+            }
+        }
+    }
+
+    /// Open units nobody started whose `after=` units are all landed or done, in ledger order.
+    public var readyUnits: [VmuxLedgerUnit] {
+        openUnits.filter { !$0.started && $0.digest == Self.none && blockers($0).isEmpty }
+    }
 
     // MARK: Applying
 
@@ -167,15 +196,23 @@ public struct VmuxLedger: Sendable {
             unit.closed = "landed"
             unit.since = line.when
             let said = "unit \(unit.name) landed at \(unit.digest) by \(line.seat)"
-            orders = [(unit.builder, said), (lead, said)]
+            orders = [(unit.builder, said), (leadOf(unit), said)]
         case "decide": orders = onDecide(&unit, line)
         case "decided": orders = onDecided(&unit, line)
         case "dropped": orders = onDropped(&unit, line)
         default: orders = []
         }
+        let closedNow = unit.closed == "landed" || unit.closed == "done"
         units[line.unit] = unit
+        var all = orders
+        if closedNow {
+            // Dependents whose last blocker just closed are told they are ready.
+            for other in readyUnits where other.after.contains(line.unit) {
+                all.append((other.builder, "unit \(other.name) is ready: the units it waits for (\(other.after.joined(separator: ", "))) are closed; take it with \(command) \(other.name) start"))
+            }
+        }
         var seen: Set<String> = []
-        return orders.filter { !$0.seat.isEmpty && $0.seat != line.seat && seen.insert($0.seat).inserted }
+        return all.filter { !$0.seat.isEmpty && $0.seat != line.seat && seen.insert($0.seat).inserted }
     }
 
     /// The words of an event, or where to read them.
@@ -189,7 +226,7 @@ public struct VmuxLedger: Sendable {
         var words: [String] = []
         for word in note.split(whereSeparator: \.isWhitespace) {
             let parts = word.split(separator: "=", maxSplits: 1).map(String.init)
-            if parts.count == 2, ["builder", "checkers", "lander"].contains(parts[0]), !parts[1].isEmpty {
+            if parts.count == 2, ["builder", "checkers", "lander", "after"].contains(parts[0]), !parts[1].isEmpty {
                 seats[parts[0]] = parts[1]
             } else {
                 words.append(String(word))
@@ -209,7 +246,8 @@ public struct VmuxLedger: Sendable {
         unit.what = what
         unit.builder = seats["builder"] ?? ""
         unit.checkers = Self.names(seats["checkers"] ?? "")
-        unit.lander = Self.names(seats["lander"] ?? lead).joined()
+        unit.after = Self.names(seats["after"] ?? "")
+        unit.lander = Self.names(seats["lander"] ?? lead ?? line.seat).joined()
         unit.author = line.seat
         unit.since = line.when
         unit.verdicts = unit.verdicts.filter { unit.checkers.contains($0.key) }
@@ -240,7 +278,7 @@ public struct VmuxLedger: Sendable {
         unit.asked = line.seat
         unit.since = line.when
         let answer = "\(command) \(unit.name) decided - <proof> \"<answer>\""
-        return [(lead, "unit \(unit.name) needs your decision, asked by \(line.seat): \(Self.reason(line)); answer with \(answer)")]
+        return [(leadOf(unit), "unit \(unit.name) needs your decision, asked by \(line.seat): \(Self.reason(line)); answer with \(answer)")]
     }
 
     /// Gives the unit back with the lead's answer; a unit that landed meanwhile keeps its time.

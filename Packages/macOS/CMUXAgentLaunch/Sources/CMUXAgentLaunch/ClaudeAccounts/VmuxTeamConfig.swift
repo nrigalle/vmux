@@ -71,8 +71,8 @@ public struct VmuxTeamConfig: Equatable, Sendable {
 
     /// The team's folder (seats/, briefs/, state/), with `~` expanded.
     public var folder: String? { values["team.folder"].map { ($0 as NSString).expandingTildeInPath } }
-    /// The lead seat's name; `LEAD` when the file names none.
-    public var lead: String { values["team.lead"] ?? "LEAD" }
+    /// The lead seat's name; nil when the file names none (no role is imposed then).
+    public var lead: String? { values["team.lead"].flatMap { $0.isEmpty ? nil : $0 } }
     /// The exact Vmux workspace name of the team.
     public var name: String? { values["team.name"] }
     /// The fraction of a usage window at which an account counts as full.

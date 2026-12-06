@@ -31,9 +31,12 @@ public struct VmuxTeam: Codable, Equatable, Sendable {
     public var opusOnFableLimit: Bool?
     /// Set by `cmux team stop`; a stopped team is history, never acted on.
     public var stoppedAt: Double?
+    /// The team's `team.toml` (`cmux team start --config`), read by `cmux team open|send|
+    /// ledger|idle|close` run in this workspace. Nil (older file) means none given.
+    public var configPath: String?
 
     /// Creates a team from explicit values.
-    public init(name: String, leadStableSurfaceID: String, leadSurfaceID: String, workspaceID: String, planPath: String, startedAt: Double, opusOnFableLimit: Bool? = nil) {
+    public init(name: String, leadStableSurfaceID: String, leadSurfaceID: String, workspaceID: String, planPath: String, startedAt: Double, opusOnFableLimit: Bool? = nil, configPath: String? = nil) {
         self.name = name
         self.leadStableSurfaceID = leadStableSurfaceID
         self.leadSurfaceID = leadSurfaceID
@@ -41,6 +44,7 @@ public struct VmuxTeam: Codable, Equatable, Sendable {
         self.planPath = planPath
         self.startedAt = startedAt
         self.opusOnFableLimit = opusOnFableLimit
+        self.configPath = configPath
     }
 
     /// Whether item 3(b) is on for this team (the default).

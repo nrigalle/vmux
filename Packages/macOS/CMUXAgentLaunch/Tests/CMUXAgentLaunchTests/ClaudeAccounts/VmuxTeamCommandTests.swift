@@ -91,6 +91,79 @@ struct VmuxTeamCommandTests {
         #expect(ledger.units["u"].map { ledger.waitsOn($0) } == ["B", "C"])
     }
 
+    @Test("No lead configured: the unit's opener answers its questions and lands it; nobody else may drop it")
+    func ledgerWithoutLead() {
+        var ledger = VmuxLedger(lead: nil)
+        let spec = VmuxLedgerLine(when: "2026-12-06T12:00:00Z", unit: "u", seat: "OWNER", event: "spec", digest: "-", proof: "-", note: "builder=A checkers=- build")
+        #expect(ledger.refusal(spec) == nil)
+        _ = ledger.apply(spec)
+        #expect(ledger.units["u"]?.lander == "OWNER")
+        let staged = VmuxLedgerLine(when: "2026-12-06T12:01:00Z", unit: "u", seat: "A", event: "staged", digest: "abc1234", proof: "-", note: "no base needed")
+        #expect(ledger.refusal(staged) == nil)
+        #expect(ledger.apply(staged).map(\.seat) == ["OWNER"])
+        let ask = VmuxLedgerLine(when: "2026-12-06T12:02:00Z", unit: "u", seat: "A", event: "decide", digest: "-", proof: "-", note: "which tree?")
+        #expect(ledger.apply(ask).map(\.seat) == ["OWNER"])
+        let stranger = VmuxLedgerLine(when: "2026-12-06T12:03:00Z", unit: "u", seat: "B", event: "decided", digest: "-", proof: "-", note: "this one")
+        #expect(ledger.refusal(stranger) == "only OWNER writes decided")
+        let drop = VmuxLedgerLine(when: "2026-12-06T12:03:00Z", unit: "u", seat: "B", event: "dropped", digest: "-", proof: "-", note: "mine now")
+        #expect(ledger.refusal(drop) == "unit u is dropped by OWNER who opened it, not B")
+    }
+
+    @Test("Counter-example: a unit with after= cannot start before its blocker closes; then its builder is told it is ready")
+    func ledgerAfterReady() {
+        var ledger = VmuxLedger(lead: nil)
+        let t = "2026-12-06T12:00:00Z"
+        _ = ledger.apply(VmuxLedgerLine(when: t, unit: "base", seat: "O", event: "spec", digest: "-", proof: "-", note: "builder=A checkers=- lander=O first"))
+        let dependent = VmuxLedgerLine(when: t, unit: "next", seat: "O", event: "spec", digest: "-", proof: "-", note: "builder=B checkers=- after=base second")
+        #expect(ledger.refusal(dependent) == nil)
+        _ = ledger.apply(dependent)
+        #expect(ledger.readyUnits.map(\.name) == ["base"])
+        let early = VmuxLedgerLine(when: t, unit: "next", seat: "B", event: "start", digest: "-", proof: "-", note: "-")
+        #expect(ledger.refusal(early) == "unit next waits for base (spec): start it once that unit landed or is done")
+        _ = ledger.apply(VmuxLedgerLine(when: t, unit: "base", seat: "A", event: "staged", digest: "abc1234", proof: "-", note: "-"))
+        let landed = ledger.apply(VmuxLedgerLine(when: t, unit: "base", seat: "O", event: "landed", digest: "abc1234", proof: "-", note: "-"))
+        #expect(landed.map(\.seat) == ["A", "B"])
+        #expect(landed.last?.text.hasPrefix("unit next is ready") == true)
+        #expect(ledger.refusal(early) == nil)
+        #expect(ledger.readyUnits.map(\.name) == ["next"])
+        let selfWait = VmuxLedgerLine(when: t, unit: "loop", seat: "O", event: "spec", digest: "-", proof: "-", note: "builder=A checkers=- after=loop")
+        #expect(ledger.refusal(selfWait) == "after=loop: a unit waits only for other units")
+    }
+
+    @Test("Counter-example: a seat controls only the panes it opened and their descendants")
+    func lineageControl() {
+        func seat(_ name: String, parent: String) -> VmuxTeamSeat {
+            var made = VmuxTeamSeat(seat: name, workspaceID: "W", surfaceID: name, surfaceRef: name, stableSurfaceID: "-", role: "-", model: "m", account: "1", session: "s", openedAt: "t")
+            made.parent = parent
+            return made
+        }
+        let seats = ["A": seat("A", parent: "OWNER"), "B": seat("B", parent: "A"), "C": seat("C", parent: "OTHER"), "D": seat("D", parent: "-")]
+        #expect(VmuxTeamSeats.controlRefusal(caller: "OWNER", seat: "B", seats: seats) == nil)
+        #expect(VmuxTeamSeats.controlRefusal(caller: "A", seat: "B", seats: seats) == nil)
+        #expect(VmuxTeamSeats.controlRefusal(caller: "A", seat: "C", seats: seats) == "C was opened by OTHER, not by A or a seat it opened")
+        #expect(VmuxTeamSeats.controlRefusal(caller: "B", seat: "A", seats: seats) == "A was opened by OWNER, not by B or a seat it opened")
+        #expect(VmuxTeamSeats.controlRefusal(caller: nil, seat: "C", seats: seats) == nil)
+        #expect(VmuxTeamSeats.controlRefusal(caller: "A", seat: "D", seats: seats) == nil)
+    }
+
+    // MARK: Mailbox read mark
+
+    @Test("Counter-example: a line delivered once is never pending again; new lines, or a cut mailbox, are")
+    func mailboxReadMark() {
+        #expect(VmuxTeamMailbox.lineCount("") == 0)
+        #expect(VmuxTeamMailbox.lineCount("a\nb\n") == 2)
+        #expect(VmuxTeamMailbox.lineCount("a\nb") == 2)
+        #expect(VmuxTeamMailbox.pending(lineCount: 4, delivered: 0) == 1...4)
+        #expect(VmuxTeamMailbox.pending(lineCount: 4, delivered: 4) == nil)
+        #expect(VmuxTeamMailbox.pending(lineCount: 6, delivered: 4) == 5...6)
+        #expect(VmuxTeamMailbox.pending(lineCount: 2, delivered: 4) == 1...2)
+        #expect(VmuxTeamMailbox.mark(nil) == 0)
+        #expect(VmuxTeamMailbox.mark("7\n") == 7)
+        #expect(VmuxTeamMailbox.mark("-3") == 0)
+        #expect(VmuxTeamMailbox.deliveryLine(seat: "A", mailbox: "/t/seats/A/MAILBOX.md", lines: 5...6, tag: "t1") == "You are A. Read lines 5 through 6 of /t/seats/A/MAILBOX.md. [t1]")
+        #expect(VmuxTeamMailbox.deliveryLine(seat: "A", mailbox: "/m", lines: 3...3, tag: "t2") == "You are A. Read line 3 of /m. [t2]")
+    }
+
     // MARK: Account rule
 
     static let now: Double = 1_000_000
@@ -160,7 +233,7 @@ struct VmuxTeamCommandTests {
 
     // MARK: Idle verdict
 
-    @Test("Idle verdicts: silent, idle with an owed unit, free, gone, needs-you, working")
+    @Test("Idle verdicts: silent, idle with an owed unit, free, stopped, blocked, working")
     func idleVerdicts() {
         let tenMinutes: Double = 600
         typealias Activity = VmuxTeamSeats.Activity
@@ -168,9 +241,58 @@ struct VmuxTeamCommandTests {
         #expect(VmuxTeamSeats.verdict(Activity(state: "working", quietSeconds: 30, owes: []), silentAfter: tenMinutes).word == "working")
         #expect(VmuxTeamSeats.verdict(Activity(state: "done", quietSeconds: 30, owes: ["u"]), silentAfter: tenMinutes).word == "idle")
         #expect(VmuxTeamSeats.verdict(Activity(state: "done", quietSeconds: 30, owes: []), silentAfter: tenMinutes).word == "free")
-        #expect(VmuxTeamSeats.verdict(Activity(state: nil, quietSeconds: nil, owes: ["u"]), silentAfter: tenMinutes).word == "gone")
-        #expect(VmuxTeamSeats.verdict(Activity(state: "needs-you", quietSeconds: 5, owes: []), silentAfter: tenMinutes).word == "needs-you")
+        #expect(VmuxTeamSeats.verdict(Activity(state: nil, quietSeconds: nil, owes: ["u"]), silentAfter: tenMinutes).word == "stopped")
+        #expect(VmuxTeamSeats.verdict(Activity(state: "needs-you", quietSeconds: 5, owes: []), silentAfter: tenMinutes).word == "blocked")
         #expect(VmuxTeamSeats.verdict(Activity(state: "unknown", quietSeconds: nil, owes: []), silentAfter: tenMinutes).word == "silent")
+    }
+
+    // MARK: Launch command
+
+    /// Runs a seat's start command in `/bin/sh` with a fake wrapper shim that prints its argv
+    /// and the seat's variables; returns the exit status and what it printed.
+    static func runStart(shim: Bool, account: ClaudeAccount?) throws -> (status: Int32, output: String) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("team-launch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fake = dir.appendingPathComponent("claude-shim")
+        try "#!/bin/sh\necho \"pwd=$(pwd -P) seat=$TEAM_SEAT account=${VMUX_CLAUDE_ACCOUNT:-none} slot=${CLAUDE_SECURESTORAGE_CONFIG_DIR:-none}\"\nfor a in \"$@\"; do echo \"arg=$a\"; done\n".write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        let folder = dir.resolvingSymlinksInPath().path
+        let command = VmuxTeamLaunch.startCommand(folder: folder, seat: "SEAT-1", model: "claude-opus-5-5", prompt: VmuxTeamLaunch.prompt(seat: "SEAT-1", brief: folder + "/briefs/SEAT-1.md", rules: nil, mailbox: folder + "/seats/SEAT-1/MAILBOX.md"), account: account, teamBin: nil)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", command]
+        // A plain POSIX login shell: the test never reads the person's own shell setup.
+        var environment = ["SHELL": "/bin/sh", "PATH": "/usr/bin:/bin", "HOME": dir.path]
+        if shim { environment["CMUX_CLAUDE_WRAPPER_SHIM"] = fake.path }
+        process.environment = environment
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        process.waitUntilExit()
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        return (process.terminationStatus, output)
+    }
+
+    @Test("The start command runs the wrapper shim in the team folder with the model, the brief and the account, and no --session-id")
+    func launchThroughShim() throws {
+        let run = try Self.runStart(shim: true, account: ClaudeAccount(id: "3", directory: "/slots/3"))
+        #expect(run.status == 0, "\(run.output)")
+        let lines = run.output.split(separator: "\n").map(String.init)
+        #expect(lines.first?.hasSuffix("seat=SEAT-1 account=3 slot=/slots/3") == true, "\(run.output)")
+        #expect(Array(lines.dropFirst().prefix(3)) == ["arg=--model", "arg=claude-opus-5-5", "arg=--dangerously-skip-permissions"])
+        #expect(lines.last?.hasPrefix("arg=You are the seat SEAT-1 of the team. Read ") == true)
+        #expect(!run.output.contains("--session-id"))
+        #expect(lines.count == 5)
+    }
+
+    @Test("Counter-example: a pane without the wrapper shim does not start Claude at all")
+    func launchRefusedWithoutShim() throws {
+        let run = try Self.runStart(shim: false, account: nil)
+        #expect(run.status != 0)
+        #expect(run.output.contains("no wrapper shim in this pane"))
+        #expect(!run.output.contains("arg="))
     }
 
     // MARK: Config and registry
@@ -194,6 +316,7 @@ struct VmuxTeamCommandTests {
         let config = VmuxTeamConfig.parse(text)
         #expect(config.name == "Vmux team")
         #expect(config.lead == "VMUX-LEAD")
+        #expect(VmuxTeamConfig.parse("[models]\n").lead == nil)
         #expect(config.folder == ("~/Desktop/Projects/vmux-team" as NSString).expandingTildeInPath)
         #expect(config.model(role: "builder")?.model == "claude-opus-5-5")
         #expect(config.model(role: "cleaner")?.agent == "claude")
@@ -204,14 +327,16 @@ struct VmuxTeamCommandTests {
 
     @Test("The registry keeps a seat open until its close line, and a reopen replaces it")
     func registry() {
-        let seat = VmuxTeamSeat(seat: "A", surfaceID: "S1", surfaceRef: "surface:1", role: "builder", model: "claude-opus-5-5", account: "2", session: "s1", openedAt: "2026-12-06T12:00:00Z")
+        let seat = VmuxTeamSeat(seat: "A", workspaceID: "W1", surfaceID: "S1", surfaceRef: "surface:1", stableSurfaceID: "T1", role: "builder", model: "claude-opus-5-5", account: "2", session: "s1", openedAt: "2026-12-06T12:00:00Z")
         var text = seat.row(event: "open", when: "2026-12-06T12:00:00Z")
         #expect(VmuxTeamSeats.open(registry: text)["A"]?.surfaceRef == "surface:1")
         text += seat.row(event: "close", when: "2026-12-06T13:00:00Z")
         #expect(VmuxTeamSeats.open(registry: text)["A"] == nil)
         var again = seat
+        again.parent = "OWNER"
         again.surfaceRef = "surface:9"
         text += again.row(event: "open", when: "2026-12-06T14:00:00Z") + "garbage line\n"
         #expect(VmuxTeamSeats.open(registry: text)["A"]?.surfaceRef == "surface:9")
+        #expect(VmuxTeamSeats.open(registry: text)["A"]?.parent == "OWNER")
     }
 }

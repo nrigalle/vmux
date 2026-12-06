@@ -18,7 +18,7 @@ extension VmuxLedger {
             return "unit \(unit.name) is closed (\(unit.closed) at \(unit.since))"
         }
         switch line.event {
-        case "start": return builderFlaw(unit, line)
+        case "start": return builderFlaw(unit, line) ?? blockers(unit).first.map { "unit \(unit.name) waits for \($0): start it once that unit landed or is done" }
         case "staged": return builderFlaw(unit, line) ?? baseFlaw(unit, line)
         case "cleared", "held": return verdictFlaws(unit, line).first
         case "landed": return landedFlaws(unit, line).first
@@ -64,9 +64,12 @@ extension VmuxLedger {
         return false
     }
 
+    /// ` (the lead is X)` after a refusal that names seats, when a lead is configured.
+    var leadNote: String { lead.map { " (the lead is \($0))" } ?? "" }
+
     /// A name that can hold a role: a seat name, never the scripts' former lead name.
     func isSeat(_ name: String) -> Bool {
-        Self.isSeatName(name) && (name != Self.formerLead || lead == Self.formerLead)
+        Self.isSeatName(name) && (name != Self.formerLead || lead == nil || lead == Self.formerLead)
     }
 
     /// What is malformed in the line's own fields.
@@ -74,7 +77,7 @@ extension VmuxLedger {
         var flaws: [String] = []
         if !Self.events.contains(line.event) { flaws.append("unknown event '\(line.event)': one of \(Self.events.joined(separator: ", "))") }
         if !Self.isUnitName(line.unit) { flaws.append("unit '\(line.unit)' is not one word of letters, digits and . _ + -") }
-        if !isSeat(line.seat) { flaws.append("'\(line.seat)' is not a seat that writes events (the lead is \(lead))") }
+        if !isSeat(line.seat) { flaws.append("'\(line.seat)' is not a seat that writes events\(leadNote)") }
         let fields = [line.when, line.unit, line.seat, line.event, line.digest, line.proof, line.note]
         if fields.contains(where: { $0.contains("\t") || $0.contains("\n") || $0.contains("\r") }) {
             flaws.append("a field holds a tab or a line break: one line, seven fields")
@@ -97,11 +100,14 @@ extension VmuxLedger {
             return flaws + ["spec needs builder=<SEAT> and checkers=<SEAT,SEAT or -> in its note"]
         }
         let checkers = Self.names(listed)
-        let lander = Self.names(seats["lander"] ?? lead)
+        let lander = Self.names(seats["lander"] ?? lead ?? line.seat)
         for name in [builder] + checkers + lander where !isSeat(name) {
-            flaws.append("'\(name)' in the spec is not a seat (the lead is \(lead))")
+            flaws.append("'\(name)' in the spec is not a seat\(leadNote)")
         }
         if checkers.contains(builder) { flaws.append("\(builder) cannot check its own unit") }
+        for name in Self.names(seats["after"] ?? "") where name == line.unit || !Self.isUnitName(name) {
+            flaws.append("after=\(name): a unit waits only for other units")
+        }
         if lander.count > 1 || (checkers.isEmpty && lander.isEmpty) {
             flaws.append("a unit has one lander at most, and a checker or a lander to close it")
         }
@@ -123,7 +129,7 @@ extension VmuxLedger {
     /// A hash the lead lands names the tree it was made on (`base=` in the note); a unit with
     /// another lander or none stages without one.
     func baseFlaw(_ unit: VmuxLedgerUnit, _ line: VmuxLedgerLine) -> String? {
-        guard unit.lander == lead, !Self.namesBase(line.note) else { return nil }
+        guard let lead, unit.lander == lead, !Self.namesBase(line.note) else { return nil }
         return "a hash \(lead) lands names the tree it was made on: the note starts base=<tree hash, 12 to 64 hex>, as in \(command) \(unit.name) staged <hash> <proof> 'base=<tree hash>; <what it is>'"
     }
 
@@ -155,7 +161,7 @@ extension VmuxLedger {
     /// Why this question cannot be handed to the lead.
     func decideFlaws(_ unit: VmuxLedgerUnit, _ line: VmuxLedgerLine) -> [String] {
         var flaws: [String] = []
-        if !unit.asked.isEmpty { flaws.append("unit \(unit.name) already waits on \(lead) (asked by \(unit.asked) at \(unit.since))") }
+        if !unit.asked.isEmpty { flaws.append("unit \(unit.name) already waits on \(leadOf(unit)) (asked by \(unit.asked) at \(unit.since))") }
         if line.note == Self.none, line.proof == Self.none { flaws.append("decide needs its question: a note or a proof path") }
         return flaws
     }
@@ -163,7 +169,7 @@ extension VmuxLedger {
     /// Why this line cannot answer the unit's question.
     func decidedFlaws(_ unit: VmuxLedgerUnit, _ line: VmuxLedgerLine) -> [String] {
         var flaws: [String] = []
-        if line.seat != lead { flaws.append("only \(lead) writes decided") }
+        if line.seat != leadOf(unit) { flaws.append("only \(leadOf(unit)) writes decided") }
         if unit.asked.isEmpty { flaws.append("unit \(unit.name) has no open question") }
         if line.note == Self.none, line.proof == Self.none { flaws.append("decided needs its answer: a note or a proof path") }
         return flaws
@@ -173,7 +179,8 @@ extension VmuxLedger {
     func droppedFlaws(_ unit: VmuxLedgerUnit, _ line: VmuxLedgerLine) -> [String] {
         var flaws: [String] = []
         if line.seat != lead, line.seat != unit.author {
-            flaws.append("unit \(unit.name) is dropped by \(lead) or by \(unit.author) who opened it, not \(line.seat)")
+            let by = lead.map { "\($0) or by \(unit.author) who opened it" } ?? "\(unit.author) who opened it"
+            flaws.append("unit \(unit.name) is dropped by \(by), not \(line.seat)")
         }
         if line.note == Self.none { flaws.append("dropped needs its reason in the note") }
         return flaws

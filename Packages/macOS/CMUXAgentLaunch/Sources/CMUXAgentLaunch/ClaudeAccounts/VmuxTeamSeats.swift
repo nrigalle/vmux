@@ -2,7 +2,9 @@ import Foundation
 
 // Team commands (6 Dec 2026): the pure decisions of `cmux team open|idle|close`.
 // - The seat registry: `<team folder>/state/seats.tsv`, append-only, one `open` or `close` a
-//   line (UTC time, seat, event, pane id, pane ref, role, model, account, session).
+//   line (UTC time, seat, event, workspace id, pane id, pane ref, stable pane id, role, model,
+//   account, session, parent). The stable pane id survives a Vmux restore, which re-mints the
+//   others. `parent` is the seat that opened it (`TEAM_SEAT` of the caller), `-` when unknown.
 // - The team's account rule (the team scripts' `account_pick.py`): among accounts with room,
 //   the one whose window resets soonest, headroom breaking ties, pool order after that.
 // - The idle verdict of one seat, and the guard that refuses to close a seat.
@@ -11,19 +13,26 @@ import Foundation
 /// One seat of the registry, as its last `open` line wrote it.
 public struct VmuxTeamSeat: Equatable, Sendable {
     public var seat: String
+    public var workspaceID: String
     public var surfaceID: String
     public var surfaceRef: String
+    /// `CMUX_STABLE_SURFACE_ID` of the pane; `-` when not known.
+    public var stableSurfaceID: String
     public var role: String
     public var model: String
     public var account: String
     public var session: String
     public var openedAt: String
+    /// The seat that opened this one, `-` when unknown.
+    public var parent: String = VmuxLedger.none
 
     /// A seat from explicit values.
-    public init(seat: String, surfaceID: String, surfaceRef: String, role: String, model: String, account: String, session: String, openedAt: String) {
+    public init(seat: String, workspaceID: String, surfaceID: String, surfaceRef: String, stableSurfaceID: String, role: String, model: String, account: String, session: String, openedAt: String) {
         self.seat = seat
+        self.workspaceID = workspaceID
         self.surfaceID = surfaceID
         self.surfaceRef = surfaceRef
+        self.stableSurfaceID = stableSurfaceID
         self.role = role
         self.model = model
         self.account = account
@@ -33,7 +42,7 @@ public struct VmuxTeamSeat: Equatable, Sendable {
 
     /// The registry row of an event (`open` or `close`) of this seat at `when`.
     public func row(event: String, when: String) -> String {
-        [when, seat, event, surfaceID, surfaceRef, role, model, account, session].joined(separator: "\t") + "\n"
+        [when, seat, event, workspaceID, surfaceID, surfaceRef, stableSurfaceID, role, model, account, session, parent].joined(separator: "\t") + "\n"
     }
 }
 
@@ -45,10 +54,12 @@ public enum VmuxTeamSeats {
         var seats: [String: VmuxTeamSeat] = [:]
         for row in text.split(separator: "\n") {
             let cells = row.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard cells.count == 9 else { continue }
+            guard cells.count == 12 else { continue }
             switch cells[2] {
             case "open":
-                seats[cells[1]] = VmuxTeamSeat(seat: cells[1], surfaceID: cells[3], surfaceRef: cells[4], role: cells[5], model: cells[6], account: cells[7], session: cells[8], openedAt: cells[0])
+                var seat = VmuxTeamSeat(seat: cells[1], workspaceID: cells[3], surfaceID: cells[4], surfaceRef: cells[5], stableSurfaceID: cells[6], role: cells[7], model: cells[8], account: cells[9], session: cells[10], openedAt: cells[0])
+                seat.parent = cells[11]
+                seats[cells[1]] = seat
             case "close":
                 seats[cells[1]] = nil
             default:
@@ -68,6 +79,29 @@ public enum VmuxTeamSeats {
         let format = ISO8601DateFormatter()
         format.formatOptions = [.withInternetDateTime]
         return format.string(from: date)
+    }
+
+    // MARK: Lineage
+
+    /// The seats above `seat`: its parent, that one's parent, and so on (a loop stops).
+    public static func ancestors(of seat: String, in seats: [String: VmuxTeamSeat]) -> [String] {
+        var found: [String] = []
+        var current = seats[seat]?.parent
+        while let name = current, name != VmuxLedger.none, !found.contains(name), name != seat {
+            found.append(name)
+            current = seats[name]?.parent
+        }
+        return found
+    }
+
+    /// Why `caller` may not close (or otherwise control) `seat`, nil when it may: a seat
+    /// controls only the panes it opened and their descendants. A caller with no seat name
+    /// (the person's own terminal) and a seat with no recorded parent are not limited.
+    public static func controlRefusal(caller: String?, seat: String, seats: [String: VmuxTeamSeat]) -> String? {
+        guard let caller, !caller.isEmpty, caller != seat, let parent = seats[seat]?.parent, parent != VmuxLedger.none else { return nil }
+        let lineage = ancestors(of: seat, in: seats)
+        if lineage.contains(caller) { return nil }
+        return "\(seat) was opened by \(lineage.joined(separator: " < ")), not by \(caller) or a seat it opened"
     }
 
     // MARK: Close guard
@@ -107,18 +141,18 @@ public enum VmuxTeamSeats {
         }
     }
 
-    /// One word and its reason: `gone` (no live agent), `needs-you` (a question or permission),
+    /// One word and its reason: `stopped` (no live agent), `blocked` (a question or permission),
     /// `silent` (working, or of unknown state, with no transcript growth for `silentAfter`
     /// seconds), `idle` (its turn ended while a unit waits on it: wake it), `free` (ended and
     /// owes nothing), `working`.
     public static func verdict(_ activity: Activity, silentAfter: Double) -> (word: String, why: String) {
         let quiet = activity.quietSeconds.map { "\(Int($0 / 60)) min since its transcript grew" } ?? "no transcript"
         let owes = activity.owes.isEmpty ? "" : ", owes \(activity.owes.joined(separator: ","))"
-        guard let state = activity.state else { return ("gone", "no live agent in its pane\(owes)") }
+        guard let state = activity.state else { return ("stopped", "no live agent in its pane\(owes)") }
         let stale = (activity.quietSeconds ?? .infinity) >= silentAfter
         switch state {
         case "needs-you":
-            return ("needs-you", "waits for an answer in its pane\(owes)")
+            return ("blocked", "waits for an answer in its pane\(owes)")
         case "done", "idle":
             return activity.owes.isEmpty ? ("free", "turn ended, owes nothing") : ("idle", "turn ended\(owes)")
         case "working":
