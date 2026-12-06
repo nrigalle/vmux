@@ -787,5 +787,210 @@
     "arguments": [
       1
     ]
+  },
+  "trace.dashboard.droppedEvents": {
+    "source": "%lld earlier events not shown",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.dashboard.failedCount": {
+    "source": "%lld failed",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.dashboard.fileCount": {
+    "source": "%lld files",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.history.tools": {
+    "source": "%lld tools",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.inspector.times": {
+    "source": "%lld times",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.newSession.startMany": {
+    "source": "Start %lld sessions",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.blockCount": {
+    "source": "%lld blocks",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.inputColumns": {
+    "source": "Input · %lld columns",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.loopArrow": {
+    "source": "Back to %1$@, at most %2$lld times",
+    "arguments": [
+      2
+    ]
+  },
+  "trace.workflow.loopMax": {
+    "source": "Loop · at most %lld times",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.parallelProgress": {
+    "source": "Running · %1$lld of %2$lld done",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.poolConcurrency": {
+    "source": "Pool · %lld at a time",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.poolProgress": {
+    "source": "Running · %lld items done",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.problems": {
+    "source": "%lld problems to fix before running",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.runCount": {
+    "source": "%lld runs",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.workerCount": {
+    "source": "%lld workers",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workspace.unread": {
+    "source": "%lld unread",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.row.summary": {
+    "source": "%1$lld blocks · %2$lld runs",
+    "arguments": [
+      1,
+      2
+    ]
+  },
+  "trace.agent.usedBy": {
+    "source": "Used by %lld steps",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.dashboard.droppedEdits": {
+    "source": "%lld earlier edits not shown",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.dashboard.fileFolderEdits": {
+    "source": "%1$@ · %2$lld edits",
+    "arguments": [
+      2
+    ]
+  },
+  "trace.dashboard.hunkCount": {
+    "source": "%lld hunks",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.dashboard.recordedEdits": {
+    "source": "%lld recorded edits",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.run.judging": {
+    "source": "%lld judging",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.run.needYou": {
+    "source": "%lld need you",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.run.needYouPosition": {
+    "source": "%1$lld need you · %2$lld/%3$lld",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.run.working": {
+    "source": "%lld working",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.attentionCount": {
+    "source": "%lld runs need you",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.history.filtersActive": {
+    "source": "%lld active",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.sidebar.dividerValue": {
+    "source": "Workspaces %lld points high",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.activeCount": {
+    "source": "%lld active",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.agentCount": {
+    "source": "%lld agents",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.workflow.waitingCount": {
+    "source": "%lld need you",
+    "arguments": [
+      1
+    ]
+  },
+  "trace.run.failedThisWeek": {
+    "source": "%lld failed in the last 7 days",
+    "arguments": [
+      1
+    ]
   }
 }

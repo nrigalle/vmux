@@ -127,6 +127,7 @@ extension KeyboardShortcutSettings.Action {
              .increaseWorkspaceTerminalFontSize,
              .decreaseWorkspaceTerminalFontSize,
              .resetWorkspaceTerminalFontSize,
+             .newColumn, .newRow, .newColumnLeft, .newRowUp,
              .toggleCanvasLayout,
              .canvasRevealFocusedPane, .canvasOverview,
              .canvasZoomIn, .canvasZoomOut, .canvasZoomReset,

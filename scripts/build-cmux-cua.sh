@@ -442,7 +442,14 @@ for arch in "${ARCHS[@]}"; do
   # Keep Cargo's target dir inside this immutable source snapshot. The managed
   # pinned snapshot is stable across builds, so it retains Cargo's incremental
   # artifacts without exposing the mutable checkout to Cargo.
-  target_dir="$BUILD_SOURCE/.cmux-cargo-target"
+  # Also keyed by the macOS SDK: cmux-cua's platform-macos build script bakes
+  # `$SDKROOT/usr/lib/system` link paths into its cached output but declares no
+  # `rerun-if-env-changed=SDKROOT`, so after an Xcode update a reused target dir
+  # links against the removed SDK ("library 'dispatch' not found"). One target
+  # dir per SDK version makes Cargo rerun the build scripts once per new SDK.
+  sdk_key="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
+  sdk_key="${sdk_key//[^0-9A-Za-z.]/_}"
+  target_dir="$BUILD_SOURCE/.cmux-cargo-target${sdk_key:+/sdk-$sdk_key}"
   cargo_status=0
   for cargo_attempt in 1 2 3; do
     if CARGO_TARGET_DIR="$target_dir" \

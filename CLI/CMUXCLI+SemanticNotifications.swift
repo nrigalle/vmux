@@ -4,10 +4,13 @@ import Foundation
 extension CMUXCLI {
     /// Converts adapter evidence and existing localized presentation into one journal candidate.
     /// Lifecycle reconciliation, receipts, policy, and effect delivery are owned by the app.
+    /// `occurredAtMs` gives the row the time of the other rows of the same hook call, so they
+    /// read as one event. `detail` is the provider's message an error row carries.
     func semanticNotificationCommand(
         source: String, agentKey: String, sessionId: String?,
         workspaceId: String, surfaceId: String, kind: AgentJournalEventKind,
-        rawObject: [String: Any]?, payload: String, pendingWork: Bool = false
+        rawObject: [String: Any]?, payload: String, pendingWork: Bool = false,
+        occurredAtMs: Int64? = nil, detail: String? = nil
     ) throws -> String {
         let fields = payload.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
         guard fields.count >= 3 else { throw CLIError(message: String(localized: "cli.notification.invalidPayload", defaultValue: "Invalid notification payload")) }
@@ -18,13 +21,14 @@ extension CMUXCLI {
             category: category, correlationKey: meta.first { $0.hasPrefix("k=") }.map { String($0.dropFirst(2)) })
         return try semanticNotificationCommand(source: source, agentKey: agentKey, sessionId: sessionId,
             workspaceId: workspaceId, surfaceId: surfaceId, kind: kind, rawObject: rawObject,
-            notification: notification, pendingWork: pendingWork || meta.contains("p=1"), isSubagent: meta.contains("n=1"))
+            notification: notification, pendingWork: pendingWork || meta.contains("p=1"), isSubagent: meta.contains("n=1"),
+            occurredAtMs: occurredAtMs, detail: detail)
     }
 
     func semanticNotificationCommand(
         source: String, agentKey: String, sessionId: String?, workspaceId: String, surfaceId: String,
         kind: AgentJournalEventKind, rawObject: [String: Any]?, notification: AgentJournalNotification,
-        pendingWork: Bool = false, isSubagent: Bool = false
+        pendingWork: Bool = false, isSubagent: Bool = false, occurredAtMs: Int64? = nil, detail: String? = nil
     ) throws -> String {
         var context = Self.semanticAttentionContext(rawObject)
         var notification = notification
@@ -38,11 +42,11 @@ extension CMUXCLI {
         context.notification = notification
         if context.requestIdentity == nil { context.requestIdentity = notification.correlationKey }
         let draft = AgentJournalEventDraft(kind: kind,
-            occurredAtMs: Self.semanticOccurredAtMs(rawObject) ?? Int64(Date().timeIntervalSince1970 * 1000),
+            occurredAtMs: occurredAtMs ?? Self.semanticOccurredAtMs(rawObject) ?? Int64(Date().timeIntervalSince1970 * 1000),
             source: source, agentKey: agentKey, sessionId: sessionId,
             workspaceId: workspaceId, surfaceId: surfaceId,
             isSubagent: isSubagent, pendingWork: pendingWork,
-            nativeEvent: rawObject?["hook_event_name"] as? String, attention: context)
+            nativeEvent: rawObject?["hook_event_name"] as? String, detail: detail, attention: context)
         let data = try JSONEncoder().encode(draft)
         return "agent_journal_append \(String(decoding: data, as: UTF8.self))"
     }

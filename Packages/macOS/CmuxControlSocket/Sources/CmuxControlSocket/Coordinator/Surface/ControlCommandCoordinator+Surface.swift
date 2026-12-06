@@ -333,6 +333,10 @@ extension ControlCommandCoordinator {
         }
         let parsedDivider = initialDividerPosition(params)
         if let error = parsedDivider.error { return error }
+        let wholeWorkspace = bool(params, "whole") ?? false
+        if wholeWorkspace, let error = wholeSplitParamsError(params, dividerPosition: parsedDivider.value) {
+            return error
+        }
 
         let inputs = ControlSurfaceSplitInputs(
             directionRaw: directionRaw,
@@ -348,7 +352,8 @@ extension ControlCommandCoordinator {
             startupEnvironment: trimmedStringMap(params, keys: ["startup_environment", "initial_env"]),
             clientUnsupportedRemoteTmuxOptions: stringArray(params, "remote_tmux_unsupported_options") ?? [],
             requestedFocus: bool(params, "focus") ?? false,
-            initialDividerPosition: parsedDivider.value
+            initialDividerPosition: parsedDivider.value,
+            wholeWorkspace: wholeWorkspace
         )
 
         let resolution = context?.controlSurfaceSplit(routing: routing, inputs: inputs)
@@ -386,7 +391,15 @@ extension ControlCommandCoordinator {
         case .createFailed:
             return .err(code: "internal_error", message: "Failed to create split", data: nil)
         case .noSpace:
-            return noSpaceForNewPaneResult
+            return wholeWorkspace
+                ? noRoomForWholeSplitResult(directionRaw: directionRaw)
+                : noSpaceForNewPaneResult
+        case .wholeSplitUnsupported:
+            return .err(
+                code: "unsupported",
+                message: "This workspace has no split layout for a whole column or row",
+                data: nil
+            )
         case .mirrorUnsupportedOptions(let unsupported):
             return mirrorUnsupportedOptionsResult(unsupported)
         case .routedToRemote(let windowID, let workspaceID, let typeRawValue):

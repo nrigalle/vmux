@@ -15,6 +15,9 @@ extension ContentView {
         if let parityCommand = ShortcutParityPaletteCommand(rawValue: commandId) {
             return parityCommand.shortcutAction
         }
+        if let wholeSplitAction = wholeSplitShortcutAction(forCommandID: commandId) {
+            return wholeSplitAction
+        }
 
         switch commandId {
         case Self.commandPaletteAuthTeamPickerCommandId:

@@ -5297,5 +5297,323 @@
     "identityLocales": {
       "fr": "Suggestions is the standard French noun for this label and shares the English spelling."
     }
+  },
+  "trace.addWorkspace.name": {
+    "source": "Name",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.block.condition": {
+    "source": "Condition",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.block.parallel": {
+    "source": "Parallel",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.block.script": {
+    "source": "Script",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required.",
+      "es": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.block.worker": {
+    "source": "Worker",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.dashboard.filterPrompts": {
+    "source": "Prompts",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.dashboard.prompt": {
+    "source": "Prompt",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.effort.ultra": {
+    "source": "Ultra",
+    "identityLocales": {
+      "de": "Effort level name with the same spelling in this locale; a translated entry is still required.",
+      "fr": "Effort level name with the same spelling in this locale; a translated entry is still required.",
+      "es": "Effort level name with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.emptyWorkspace.terminal": {
+    "source": "Terminal",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required.",
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required.",
+      "es": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.history.details": {
+    "source": "Details",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.history.tokens": {
+    "source": "%@ tokens",
+    "identityLocales": {
+      "es": "Tokens is the established technical noun in this locale; a translated entry is still required."
+    }
+  },
+  "trace.history.untitled": {
+    "source": "Session %@",
+    "identityLocales": {
+      "fr": "Session has the same spelling in this locale and the placeholder is a session ID; a translated entry is still required."
+    }
+  },
+  "trace.inspector.code": {
+    "source": "Code",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required.",
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.inspector.expression": {
+    "source": "Expression",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.inspector.interpreter": {
+    "source": "Interpreter",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.inspector.message": {
+    "source": "Message",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.inspector.minutes": {
+    "source": "minutes",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.inspector.name": {
+    "source": "Name",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.inspector.prompt": {
+    "source": "Prompt",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.library.agents": {
+    "source": "Agents",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.newSession.name": {
+    "source": "Name",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.newSession.namePrompt": {
+    "source": "Optional",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.page.terminals": {
+    "source": "Terminals",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.page.workflows": {
+    "source": "Workflows",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required.",
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required.",
+      "es": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.provider.claude": {
+    "source": "Claude",
+    "identityLocales": {
+      "de": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "fr": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "ar": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "es": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "zh-Hant": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "zh-Hans": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "ko": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "ja": "Product name; it is spelled the same in every locale. The translated entry is still required."
+    }
+  },
+  "trace.provider.codex": {
+    "source": "Codex",
+    "identityLocales": {
+      "de": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "fr": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "ar": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "es": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "zh-Hant": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "zh-Hans": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "ko": "Product name; it is spelled the same in every locale. The translated entry is still required.",
+      "ja": "Product name; it is spelled the same in every locale. The translated entry is still required."
+    }
+  },
+  "trace.session.tokens": {
+    "source": "Tokens",
+    "identityLocales": {
+      "es": "Tokens is the established technical noun in this locale; a translated entry is still required."
+    }
+  },
+  "trace.workflow.orchestrator": {
+    "source": "Orchestrator",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.workflow.session": {
+    "source": "Session",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.workspace.agents": {
+    "source": "Agents",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.workspace.details": {
+    "source": "Details",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.workflow.orchestratorTitle": {
+    "source": "Orchestrator",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.workflow.workerName": {
+    "source": "Worker %lld",
+    "identityLocales": {
+      "de": "Worker is the established technical noun in this locale and the placeholder is a sequence number; a translated entry is still required."
+    }
+  },
+  "trace.agent.name": {
+    "source": "Name",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.agent.newName": {
+    "source": "Agent %lld",
+    "identityLocales": {
+      "de": "Agent is spelled the same in this locale and the placeholder is a sequence number; a translated entry is still required.",
+      "fr": "Agent is spelled the same in this locale and the placeholder is a sequence number; a translated entry is still required."
+    }
+  },
+  "trace.agent.roster": {
+    "source": "Agents",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.dashboard.column.details": {
+    "source": "Details",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.dashboard.column.type": {
+    "source": "Type",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.dashboard.trends": {
+    "source": "Trends",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.inspector.agent": {
+    "source": "Agent",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required.",
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.inspector.backToCanvas": {
+    "source": "Canvas",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.library.actions": {
+    "source": "Actions",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.message.text": {
+    "source": "Message",
+    "identityLocales": {
+      "fr": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.run.graph": {
+    "source": "Graph",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.run.live": {
+    "source": "Live",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.run.column.status": {
+    "source": "Status",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.run.statusFilter": {
+    "source": "Status",
+    "identityLocales": {
+      "de": "Established UI or technical term with the same spelling in this locale; a translated entry is still required."
+    }
+  },
+  "trace.workflow.agentCount": {
+    "source": "%lld agents",
+    "identityLocales": {
+      "fr": {
+        "reason": "These French count nouns have the same spelling as English. Only the listed leaf text may be identical; the surrounding sentence must still be translated.",
+        "values": [
+          "%lld agent",
+          "%lld agents"
+        ]
+      }
+    }
   }
 }

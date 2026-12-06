@@ -87,6 +87,116 @@ struct CodexTerminalErrorNotificationTests {
             "Expected the nested terminal error to set error status, saw \(server.commands)"
         )
     }
+
+    // The Tower CEO turn of 12 Oct 2026 15:52:15Z, copied from its Codex rollout: a turn the
+    // CEO ended on purpose with an empty final answer, which raised a false "Codex ended
+    // before sending a final response" alert. Opaque reasoning blobs and the CTO's report text
+    // are redacted in the fixture; every field the hooks read is as Codex wrote it.
+    private static let towerTurnID = "01a130d0-89ac-7492-bc64-7d30d8f186ac"
+    private static let towerSessionID = "01a12f40-164a-7810-aa18-aea4a629041e"
+
+    /// The fixture's rollout lines, read from the repository.
+    private static func towerTurnLines() throws -> [String] {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("tests/fixtures/codex-empty-final-answer/tower-ceo-turn-2026-10-12T155215Z.jsonl")
+        return try String(contentsOf: fixture, encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+    }
+
+    /// Whether a rollout line is one of the turn's final-answer records.
+    private static func isFinalAnswerRecord(_ line: String) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              let payload = object["payload"] as? [String: Any] else { return false }
+        let item = payload["item"] as? [String: Any]
+        return payload["phase"] as? String == "final_answer" || item?["phase"] as? String == "final_answer"
+    }
+
+    /// Runs the real `cmux hooks codex stop` on `transcript` against the fixture socket and
+    /// returns what the CLI sent, with the notifications production reconciliation admitted.
+    private static func runTowerStop(transcript: [String]) throws -> [String] {
+        let root = URL(fileURLWithPath: "/tmp/cmux-cterr-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let socketPath = root.appendingPathComponent("c.sock").path
+        let transcriptURL = root.appendingPathComponent("rollout.jsonl")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try (transcript.joined(separator: "\n") + "\n").write(to: transcriptURL, atomically: true, encoding: .utf8)
+
+        let surfaceID = "22222222-2222-2222-2222-222222222222"
+        let server = try CodexTerminalErrorSocketServer(socketPath: socketPath, surfaceID: surfaceID)
+        server.start()
+        defer { server.stop() }
+
+        var environment = ProcessInfo.processInfo.environment
+        environment["CMUX_SOCKET_PATH"] = socketPath
+        environment["CMUX_WORKSPACE_ID"] = "11111111-1111-1111-1111-111111111111"
+        environment["CMUX_SURFACE_ID"] = surfaceID
+        environment["CMUX_AGENT_HOOK_STATE_DIR"] = root.path
+        environment["CMUX_CLI_SENTRY_DISABLED"] = "1"
+        environment["CMUX_CODEX_HOOK_PID"] = "2"
+        let hookInput = """
+        {"session_id":"\(towerSessionID)","turn_id":"\(towerTurnID)","transcript_path":"\(transcriptURL.path)","cwd":"\(root.path)","hook_event_name":"Stop","model":"gpt-6-astra","permission_mode":"bypassPermissions","stop_hook_active":false,"last_assistant_message":null}
+        """
+        let result = CodexTerminalErrorProcess().run(
+            executablePath: try BundledCLITestSupport.bundledCLIPath(for: CodexTerminalErrorBundleMarker.self),
+            arguments: ["hooks", "codex", "stop"],
+            environment: environment,
+            standardInput: hookInput,
+            timeout: 5
+        )
+        #expect(!result.timedOut, "\(result.stderr)")
+        #expect(result.status == 0, "\(result.stderr)")
+        return server.commands
+    }
+
+    @Test("A deliberate empty final answer ends the turn normally")
+    func emptyFinalAnswerIsNormalEnd() throws {
+        let commands = try Self.runTowerStop(transcript: Self.towerTurnLines())
+        let captures = AgentJournalAppendCapture.captures(in: commands)
+        #expect(captures.contains { $0.kind == "agent.turn.completed" && $0.sessionId == Self.towerSessionID },
+                "Expected a completed turn, saw \(commands)")
+        #expect(!captures.contains { $0.kind == "agent.error.reported" }, "Expected no error row, saw \(commands)")
+        #expect(!commands.contains { $0.contains("Codex ended before sending a final response") || $0.contains("--color=#FF453A") },
+                "Expected no error alert or error status, saw \(commands)")
+        #expect(commands.contains { $0.contains("set_status codex Idle") }, "Expected the idle status, saw \(commands)")
+    }
+
+    @Test("The same turn with a terminal error still alerts")
+    func emptyFinalAnswerWithTerminalErrorAlerts() throws {
+        var lines = try Self.towerTurnLines()
+        var terminal = try #require(try JSONSerialization.jsonObject(with: Data(lines[lines.count - 1].utf8)) as? [String: Any])
+        var payload = try #require(terminal["payload"] as? [String: Any])
+        #expect(payload["type"] as? String == "task_complete")
+        payload["error"] = ["message": "Selected model is at capacity. Please try a different model.", "codex_error_info": "server_overloaded"]
+        terminal["payload"] = payload
+        lines[lines.count - 1] = String(decoding: try JSONSerialization.data(withJSONObject: terminal), as: UTF8.self)
+
+        let commands = try Self.runTowerStop(transcript: lines)
+        #expect(Self.errorAlertRows(in: commands) == 1, "Expected one error alert row, saw \(commands)")
+        #expect(commands.filter { $0.hasPrefix("notify_target_async") && $0.contains("Codex|Error|Selected model is at capacity") }.count == 1,
+                "Expected one error notification, saw \(commands)")
+        #expect(commands.contains { $0.contains("set_status codex Codex error") && $0.contains("--color=#FF453A") },
+                "Expected the error status, saw \(commands)")
+    }
+
+    @Test("The same turn without any final item still alerts")
+    func turnWithoutFinalItemAlerts() throws {
+        let commands = try Self.runTowerStop(transcript: Self.towerTurnLines().filter { !Self.isFinalAnswerRecord($0) })
+        #expect(Self.errorAlertRows(in: commands) == 1, "Expected one error alert row, saw \(commands)")
+        #expect(commands.contains { $0.hasPrefix("notify_target_async") && $0.contains("Codex|Error|Codex ended before sending a final response") },
+                "Expected the no-final-response notification, saw \(commands)")
+    }
+
+    /// How many error journal rows carry an alert. A failed stop writes two error rows: the
+    /// turn boundary (no notification) and the alert itself (`attention.notification`); only
+    /// the second one alerts, so it is the one that must appear exactly once.
+    private static func errorAlertRows(in commands: [String]) -> Int {
+        AgentJournalAppendCapture.captures(in: commands).filter { capture in
+            capture.kind == "agent.error.reported"
+                && (capture.draft["attention"] as? [String: Any])?["notification"] != nil
+        }.count
+    }
 }
 
 private final class CodexTerminalErrorSocketServer: @unchecked Sendable {

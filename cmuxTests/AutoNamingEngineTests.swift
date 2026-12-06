@@ -9,6 +9,15 @@ import Testing
 /// transcript extraction, prompt construction, response sanitization, and
 /// the summarizer environment policy.
 @Suite struct AutoNamingEngineTests {
+    /// Plugin text stays out of the person's naming history; an exact human copy stays in it.
+    @Test func pluginOriginIsNotHumanNamingHistory() throws {
+        let machine = #"{"type":"user","origin":{"kind":"plugin","name":"cmux-transport"},"message":{"role":"user","content":"From Lead #abc: proof"}}"#
+        let human = #"{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"From Lead #abc: proof"}}"#
+        let engine = AutoNamingEngine()
+        #expect(engine.extractMessages(fromTranscriptLines: [machine]).isEmpty)
+        #expect(engine.extractMessages(fromTranscriptLines: [machine, human]).map(\.text) == ["From Lead #abc: proof"])
+    }
+
     private let engine = AutoNamingEngine()
     private var config: AutoNamingConfig { engine.config }
 

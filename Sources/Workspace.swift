@@ -3118,6 +3118,9 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         set { splitLayout.isProgrammaticSplit = newValue }
     }
     var activeMovingTabSplitFocusIntent: MovingTabSplitFocusIntent?
+    /// True while `splitRoot` runs for a whole-workspace split, whose new pane
+    /// sits beside the whole tree rather than beside the pane bonsplit reports.
+    var isWholeWorkspaceSplitInProgress = false
     var activeSplitSpaceDividerPosition: CGFloat?
     var splitSpaceAdmissionBypassDepth = 0
 #if DEBUG
@@ -4501,8 +4504,8 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
                 bindSurface(tabId, toPanelId: loadingPanel.id)
                 initialTabId = tabId
             }
-        } else {
-            // Create initial terminal panel
+        } else if initialSurface != .empty {
+            // Create initial terminal panel; `.empty` opens the workspace with no surface.
             let terminalPanel = TerminalPanel(
                 workspaceId: self.id,
                 context: GHOSTTY_SURFACE_CONTEXT_TAB,
@@ -7189,6 +7192,8 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
     var isRestorableInSessionSnapshot: Bool {
         if isRemoteTmuxMirror { return false }
         if isRemoteTmuxAuthLogin { return false }
+        // A Trace workflow run is rebuilt by its runner, never by session restore.
+        if isTraceWorkflowRun { return false }
         if panels.values.contains(where: {
             switch $0.panelType {
             case .cloudVMLoading, .mobilePairing, .accountSignIn, .cloudVPNSetup:
@@ -9342,9 +9347,30 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         suppressWorkspaceRemoteStartupCommand: Bool = false,
         allowTextBoxFocusDefault: Bool = true, autoLayout: Bool = false,
         honorsGhosttySplitInheritance: Bool = false,
-        inheritStartupWork: Bool = true
+        inheritStartupWork: Bool = true,
+        wholeWorkspace: Bool = false
     ) -> TerminalPanelCreationOutcome {
         guard !isRetiredFromOwningTabManager else { return .failed }
+        // "New Column" / "New Row": the new pane goes beside the whole tree,
+        // planned before anything is created so a refusal changes nothing. It
+        // runs before mirror and Cloud routing, which it refuses on its own.
+        if wholeWorkspace {
+            return newTerminalWholeSplitOutcome(
+                from: panelId,
+                orientation: orientation,
+                insertFirst: insertFirst,
+                focus: focus,
+                workingDirectory: workingDirectory,
+                initialCommand: initialCommand, initialInput: initialInput,
+                tmuxStartCommand: tmuxStartCommand,
+                startupEnvironment: startupEnvironment,
+                remotePTYSessionID: remotePTYSessionID,
+                suppressWorkspaceRemoteStartupCommand: suppressWorkspaceRemoteStartupCommand,
+                allowTextBoxFocusDefault: allowTextBoxFocusDefault,
+                honorsGhosttySplitInheritance: honorsGhosttySplitInheritance,
+                inheritStartupWork: inheritStartupWork
+            )
+        }
         // In a remote tmux mirror workspace a split means "split the mirrored
         // tmux pane": route it to the remote and let the resulting
         // %layout-change render the new pane (one source of truth). NEVER
@@ -9404,7 +9430,9 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         return .created(panel)
     }
 
-    private func newTerminalSplitLocal(
+    /// Creates the split locally; internal so the whole-split path
+    /// (Workspace+WholeSplit.swift) can place it with `splitRoot`.
+    func newTerminalSplitLocal(
         from panelId: UUID,
         orientation: SplitOrientation,
         insertFirst: Bool,
@@ -9418,7 +9446,8 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         suppressWorkspaceRemoteStartupCommand: Bool,
         allowTextBoxFocusDefault: Bool, autoLayout: Bool,
         honorsGhosttySplitInheritance: Bool,
-        inheritStartupWork: Bool
+        inheritStartupWork: Bool,
+        wholeWorkspace: Bool = false
     ) -> TerminalPanel? {
 #if DEBUG
         let splitTimingStart = ProcessInfo.processInfo.systemUptime
@@ -9557,7 +9586,18 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         // Create the split with the new tab already present in the new pane.
         isProgrammaticSplit = true
         defer { isProgrammaticSplit = false }
-        let newPaneId = autoLayout
+        let newPaneId = wholeWorkspace
+            // The caller already planned room for the whole tree; bonsplit's
+            // split veto would only measure its first pane.
+            ? withWholeWorkspaceSplit {
+                bonsplitController.splitRoot(
+                    orientation: orientation,
+                    withTab: newTab,
+                    insertFirst: insertFirst,
+                    initialDividerPosition: initialDividerPosition
+                )
+            }
+            : autoLayout
             ? withSplitSpaceAdmissionBypass {
                 bonsplitController.addPaneWithAutoLayout(from: paneId, withTab: newTab)
             }
@@ -9582,7 +9622,7 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
             newPanel.close()
             return nil
         }
-        publishCmuxSplitCreated(newPaneId, sourcePaneId: paneId, orientation: orientation, surfaceId: newPanel.id, kind: "terminal", origin: autoLayout ? "terminal_auto_layout" : "terminal_split", focused: focus)
+        publishCmuxSplitCreated(newPaneId, sourcePaneId: paneId, orientation: orientation, surfaceId: newPanel.id, kind: "terminal", origin: wholeWorkspace ? "terminal_whole_split" : (autoLayout ? "terminal_auto_layout" : "terminal_split"), focused: focus)
 
 #if DEBUG
         cmuxDebugLog("split.created pane=\(paneId.id.uuidString.prefix(5)) orientation=\(orientation)")
@@ -14983,7 +15023,8 @@ extension Workspace: BonsplitDelegate {
             if remoteTmuxKeepWorkspaceOpen {
                 detachRemoteTmuxMirrorKeptOpenLocallyIfNeeded()
             }
-            if shouldKeepEmptyPaneForCloudView {
+            // Trace keeps a workspace open with no surface left (a workspace is a folder).
+            if shouldKeepEmptyPaneForCloudView || owningTabManager?.traceKeepsEmptyWorkspaces == true {
                 scheduleTerminalGeometryReconcile()
                 scheduleFocusReconcile()
                 return

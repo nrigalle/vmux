@@ -1413,7 +1413,7 @@ final class TerminalOffscreenStartupTests: XCTestCase {
         }
 
         let workspace = try XCTUnwrap(manager.selectedWorkspace)
-        let panel = try XCTUnwrap(workspace.focusedTerminalPanel)
+        let panel = try XCTUnwrap(workspace.focusedTerminalPanel ?? workspace.openTerminalForVmuxTests())
         panel.surface.releaseHostedSurfaceForTesting()
         XCTAssertNil(panel.surface.surface)
 
@@ -1443,7 +1443,7 @@ final class TerminalOffscreenStartupTests: XCTestCase {
         }
 
         let workspace = try XCTUnwrap(manager.selectedWorkspace)
-        let panel = try XCTUnwrap(workspace.focusedTerminalPanel)
+        let panel = try XCTUnwrap(workspace.focusedTerminalPanel ?? workspace.openTerminalForVmuxTests())
         panel.surface.releaseHostedSurfaceForTesting()
         panel.surface.beginPortalCloseLifecycle(reason: "test.mobile.closed")
 
@@ -1476,7 +1476,7 @@ final class TerminalOffscreenStartupTests: XCTestCase {
         }
 
         let workspace = try XCTUnwrap(manager.selectedWorkspace)
-        let panel = try XCTUnwrap(workspace.focusedTerminalPanel)
+        let panel = try XCTUnwrap(workspace.focusedTerminalPanel ?? workspace.openTerminalForVmuxTests())
         panel.surface.releaseHostedSurfaceForTesting()
 
         // A phone request that names no terminal must never be written into
@@ -1575,7 +1575,7 @@ final class TerminalOffscreenStartupTests: XCTestCase {
         }
 
         let workspace = try XCTUnwrap(manager.selectedWorkspace)
-        let terminal = try XCTUnwrap(workspace.focusedTerminalPanel)
+        let terminal = try XCTUnwrap(workspace.focusedTerminalPanel ?? workspace.openTerminalForVmuxTests())
         let badWorkspaceID = "workspace:not-a-uuid"
         let requests: [(method: String, params: [String: Any])] = [
             (
@@ -3352,7 +3352,7 @@ final class TerminalNotificationDirectInteractionTests: XCTestCase {
         }
 
         guard let workspace = manager.selectedWorkspace,
-              let terminalPanel = workspace.focusedTerminalPanel else {
+              let terminalPanel = workspace.focusedTerminalPanel ?? workspace.openTerminalForVmuxTests() else {
             XCTFail("Expected an initial focused terminal panel")
             return
         }
@@ -3427,7 +3427,7 @@ final class TerminalNotificationDirectInteractionTests: XCTestCase {
         }
 
         guard let workspace = manager.selectedWorkspace,
-              let terminalPanel = workspace.focusedTerminalPanel else {
+              let terminalPanel = workspace.focusedTerminalPanel ?? workspace.openTerminalForVmuxTests() else {
             XCTFail("Expected an initial focused terminal panel")
             return
         }
@@ -4028,6 +4028,118 @@ final class TerminalNotificationDirectInteractionTests: XCTestCase {
             0,
             "IME key repeat must rely on Ghostty wakeups instead of forcing a synchronous surface refresh per key"
         )
+#else
+        throw XCTSkip("Debug-only regression test")
+#endif
+    }
+
+    /// macOS press-and-hold is on in the app so its text fields get the accent menu, and
+    /// macOS reads it once per process. The terminal keeps its key repeat by
+    /// reading a held key's repeat without its input context, so press-and-hold never sees
+    /// it; a first press, and a repeat while a composition is open, still go through the
+    /// input methods.
+    func testHeldKeyRepeatBypassesInputMethodsUnlessComposing() throws {
+#if DEBUG
+        let window = makeWindow()
+        defer { window.orderOut(nil) }
+
+        guard let contentView = window.contentView else {
+            XCTFail("Expected content view")
+            return
+        }
+
+        let surface = TerminalSurface(
+            tabId: UUID(),
+            context: GHOSTTY_SURFACE_CONTEXT_SPLIT,
+            configTemplate: nil,
+            workingDirectory: nil
+        )
+        let hostedView = surface.hostedView
+        defer { surface.releaseHostedSurfaceForTesting() }
+        hostedView.frame = contentView.bounds
+        hostedView.autoresizingMask = [.width, .height]
+        contentView.addSubview(hostedView)
+
+        window.makeKeyAndOrderFront(nil)
+        window.displayIfNeeded()
+        contentView.layoutSubtreeIfNeeded()
+        hostedView.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+        guard let surfaceView = surfaceView(in: hostedView) as? GhosttyNSView else {
+            XCTFail("Expected terminal surface view")
+            return
+        }
+        XCTAssertTrue(
+            waitUntil(timeout: 5.0) { surface.surface != nil },
+            "Expected runtime surface before sending held-key input"
+        )
+        XCTAssertTrue(window.makeFirstResponder(surfaceView))
+        XCTAssertNotNil(surfaceView.inputContext, "The terminal has an input context outside a repeat")
+
+        let previousTextInputEventHandler = GhosttyNSView.debugTextInputEventHandler
+        let previousKeyEventObserver = GhosttyNSView.debugGhosttySurfaceKeyEventObserver
+        defer {
+            GhosttyNSView.debugTextInputEventHandler = previousTextInputEventHandler
+            GhosttyNSView.debugGhosttySurfaceKeyEventObserver = previousKeyEventObserver
+            withExtendedLifetime(surface) {}
+        }
+
+        // Whether the view had an input context at each interpretation; false lets AppKit
+        // interpret the event for real.
+        var hadInputContext: [Bool] = []
+        GhosttyNSView.debugTextInputEventHandler = { view, _ in
+            hadInputContext.append(view.inputContext != nil)
+            return false
+        }
+        var forwardedRepeatTexts: [String] = []
+        GhosttyNSView.debugGhosttySurfaceKeyEventObserver = { keyEvent in
+            previousKeyEventObserver?(keyEvent)
+            guard keyEvent.action == GHOSTTY_ACTION_REPEAT, keyEvent.keycode == 0 else { return }
+            forwardedRepeatTexts.append(keyEvent.text.map { String(cString: $0) } ?? "")
+        }
+
+        func heldA(isARepeat: Bool, index: Int) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime + (Double(index) * 0.001),
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "a",
+                charactersIgnoringModifiers: "a",
+                isARepeat: isARepeat,
+                keyCode: 0
+            ))
+        }
+
+        try withExtendedLifetime(surface) {
+            surfaceView.keyDown(with: try heldA(isARepeat: false, index: 0))
+            surfaceView.keyDown(with: try heldA(isARepeat: true, index: 1))
+            surfaceView.keyDown(with: try heldA(isARepeat: true, index: 2))
+        }
+
+        XCTAssertEqual(hadInputContext, [true, false, false], "Only the repeats skip the input methods")
+        XCTAssertEqual(forwardedRepeatTexts, ["a", "a"], "Each repeat still types its letter in the terminal")
+        XCTAssertNotNil(surfaceView.inputContext, "The input methods get the terminal back after a repeat")
+
+        // A composition is open (Japanese, a dead key): its repeats stay with the input method.
+        surfaceView.setMarkedText(
+            "k",
+            selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        defer { surfaceView.unmarkText() }
+        hadInputContext = []
+        GhosttyNSView.debugTextInputEventHandler = { view, _ in
+            hadInputContext.append(view.inputContext != nil)
+            return true
+        }
+        try withExtendedLifetime(surface) {
+            surfaceView.keyDown(with: try heldA(isARepeat: true, index: 3))
+        }
+        XCTAssertEqual(hadInputContext, [true], "A repeat during a composition goes through the input methods")
 #else
         throw XCTSkip("Debug-only regression test")
 #endif
@@ -5593,7 +5705,7 @@ final class GhosttySurfaceOverlayTests: XCTestCase {
         }
 
         guard let workspace = manager.selectedWorkspace,
-              let terminalPanel = workspace.focusedTerminalPanel else {
+              let terminalPanel = workspace.focusedTerminalPanel ?? workspace.openTerminalForVmuxTests() else {
             XCTFail("Expected initial focused terminal panel")
             return
         }
@@ -7502,5 +7614,14 @@ private final class GhosttyLayerNativeFreeProbe: @unchecked Sendable {
             fromByteOffset: ivar_getOffset(ivar),
             as: UnsafeMutableRawPointer?.self
         )
+    }
+}
+
+extension Workspace {
+    /// Opens a terminal in the workspace, as the person does: Vmux starts a window's first
+    /// workspace empty (Trace's workspace model), so a test that needs a terminal opens one.
+    @MainActor func openTerminalForVmuxTests() -> TerminalPanel? {
+        guard let pane = bonsplitController.focusedPaneId ?? bonsplitController.allPaneIds.first else { return nil }
+        return newTerminalSurface(inPane: pane, focus: true)
     }
 }

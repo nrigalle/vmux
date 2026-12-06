@@ -212,7 +212,8 @@ extension CMUXCLI {
         let appliedWorkingDirectory = try applyForkWorkingDirectory(
             requestedRestoreWorkingDirectory(for: record)
         )
-        var legacyEnvironment = environment
+        // A former team seat's environment is not carried into the fork.
+        var legacyEnvironment = environment.filter { !Self.isTeamLeftover(environmentKey: $0.key, value: $0.value) }
         if let appliedWorkingDirectory {
             legacyEnvironment["PWD"] = appliedWorkingDirectory
         }

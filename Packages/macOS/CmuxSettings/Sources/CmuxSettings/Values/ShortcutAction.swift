@@ -139,6 +139,14 @@ public enum ShortcutAction: String, CaseIterable, Sendable, Hashable, SettingCod
     case focusPaneByNumber
     case splitRight
     case splitDown
+    /// Adds a full-height terminal column on the right of the whole workspace.
+    case newColumn
+    /// Adds a full-width terminal row at the bottom of the whole workspace.
+    case newRow
+    /// Adds a full-height terminal column on the left of the whole workspace.
+    case newColumnLeft
+    /// Adds a full-width terminal row at the top of the whole workspace.
+    case newRowUp
     case newPaneAutoLayout
     case toggleSplitZoom
     /// Increases every terminal font size in the selected workspace.

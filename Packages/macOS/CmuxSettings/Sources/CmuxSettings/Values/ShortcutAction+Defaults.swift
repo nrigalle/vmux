@@ -140,6 +140,11 @@ extension ShortcutAction {
         case .focusPaneByNumber: return nil
         case .splitRight: return ShortcutStroke(key: "d", command: true)
         case .splitDown: return ShortcutStroke(key: "d", command: true, shift: true)
+        // New Column / New Row took these strokes from the browser splits;
+        // the browser splits keep their menu items, unbound.
+        case .newColumn: return ShortcutStroke(key: "d", command: true, option: true)
+        case .newRow: return ShortcutStroke(key: "d", command: true, shift: true, option: true)
+        case .newColumnLeft, .newRowUp: return nil
         case .newPaneAutoLayout: return ShortcutStroke(key: "n", command: true, control: true)
         case .toggleSplitZoom: return ShortcutStroke(key: "\r", command: true, shift: true)
         case .increaseWorkspaceTerminalFontSize:
@@ -153,8 +158,7 @@ extension ShortcutAction {
         case .resizePaneRight: return ShortcutStroke(key: "l", shift: true, control: true)
         case .resizePaneUp: return ShortcutStroke(key: "k", shift: true, control: true)
         case .resizePaneDown: return ShortcutStroke(key: "j", shift: true, control: true)
-        case .splitBrowserRight: return ShortcutStroke(key: "d", command: true, option: true)
-        case .splitBrowserDown: return ShortcutStroke(key: "d", command: true, shift: true, option: true)
+        case .splitBrowserRight, .splitBrowserDown: return nil
         case .toggleCanvasLayout: return ShortcutStroke(key: "c", command: true, control: true)
         case .canvasRevealFocusedPane: return ShortcutStroke(key: "r", command: true, control: true)
         case .canvasOverview: return ShortcutStroke(key: "o", command: true, control: true)

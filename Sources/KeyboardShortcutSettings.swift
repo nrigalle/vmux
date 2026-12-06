@@ -191,6 +191,8 @@ enum KeyboardShortcutSettings {
         case focusPreviousPane
         case focusNextPane, focusPaneByNumber
         case splitRight, splitDown, toggleSplitZoom, newPaneAutoLayout
+        // Whole-workspace splits: a full-height column or full-width row.
+        case newColumn, newRow, newColumnLeft, newRowUp
         case increaseWorkspaceTerminalFontSize
         case decreaseWorkspaceTerminalFontSize
         case resetWorkspaceTerminalFontSize
@@ -361,6 +363,10 @@ enum KeyboardShortcutSettings {
             case .focusPaneByNumber: return String(localized: "shortcut.focusPaneByNumber.label", defaultValue: "Focus Pane 1…9")
             case .splitRight: return String(localized: "shortcut.splitRight.label", defaultValue: "Split Right")
             case .splitDown: return String(localized: "shortcut.splitDown.label", defaultValue: "Split Down")
+            case .newColumn: return String(localized: "shortcut.newColumn.label", defaultValue: "New Column")
+            case .newRow: return String(localized: "shortcut.newRow.label", defaultValue: "New Row")
+            case .newColumnLeft: return String(localized: "shortcut.newColumnLeft.label", defaultValue: "New Column on the Left")
+            case .newRowUp: return String(localized: "shortcut.newRowUp.label", defaultValue: "New Row on Top")
             case .newPaneAutoLayout: return String(localized: "shortcut.newPaneAutoLayout.label", defaultValue: "New Pane (Auto Layout)")
             case .toggleSplitZoom: return String(localized: "shortcut.togglePaneZoom.label", defaultValue: "Toggle Pane Zoom")
             case .increaseWorkspaceTerminalFontSize:
@@ -616,6 +622,14 @@ enum KeyboardShortcutSettings {
             case .focusPaneByNumber: return .unbound
             case .splitRight: return StoredShortcut(key: "d", command: true, shift: false, option: false, control: false)
             case .splitDown: return StoredShortcut(key: "d", command: true, shift: true, option: false, control: false)
+            // New Column / New Row took the browser splits' former strokes; a
+            // browser split bound to them on purpose keeps them (see `shortcutIfBound(for:)`).
+            case .newColumn:
+                return StoredShortcut(key: "d", command: true, shift: false, option: true, control: false)
+            case .newRow:
+                return StoredShortcut(key: "d", command: true, shift: true, option: true, control: false)
+            case .newColumnLeft, .newRowUp:
+                return .unbound
             case .newPaneAutoLayout: return StoredShortcut(key: "n", command: true, shift: false, option: false, control: true)
             case .toggleSplitZoom: return StoredShortcut(key: "\r", command: true, shift: true, option: false, control: false)
             case .increaseWorkspaceTerminalFontSize:
@@ -629,10 +643,8 @@ enum KeyboardShortcutSettings {
             case .resizePaneRight: return StoredShortcut(key: "l", command: false, shift: true, option: false, control: true)
             case .resizePaneUp: return StoredShortcut(key: "k", command: false, shift: true, option: false, control: true)
             case .resizePaneDown: return StoredShortcut(key: "j", command: false, shift: true, option: false, control: true)
-            case .splitBrowserRight:
-                return StoredShortcut(key: "d", command: true, shift: false, option: true, control: false)
-            case .splitBrowserDown:
-                return StoredShortcut(key: "d", command: true, shift: true, option: true, control: false)
+            case .splitBrowserRight, .splitBrowserDown:
+                return .unbound
             case .toggleCanvasLayout:
                 return StoredShortcut(key: "c", command: true, shift: false, option: false, control: true)
             case .canvasRevealFocusedPane:

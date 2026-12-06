@@ -132,6 +132,10 @@ extension ShortcutAction {
             return String(localized: "shortcut.focusPaneByNumber.label", defaultValue: "Focus Pane 1…9")
         case .splitRight: return "Split Right"
         case .splitDown: return "Split Down"
+        case .newColumn: return String(localized: "shortcut.newColumn.label", defaultValue: "New Column")
+        case .newRow: return String(localized: "shortcut.newRow.label", defaultValue: "New Row")
+        case .newColumnLeft: return String(localized: "shortcut.newColumnLeft.label", defaultValue: "New Column on the Left")
+        case .newRowUp: return String(localized: "shortcut.newRowUp.label", defaultValue: "New Row on Top")
         case .newPaneAutoLayout:
             return String(localized: "shortcut.newPaneAutoLayout.label", defaultValue: "New Pane (Auto Layout)")
         case .toggleSplitZoom: return "Toggle Pane Zoom"

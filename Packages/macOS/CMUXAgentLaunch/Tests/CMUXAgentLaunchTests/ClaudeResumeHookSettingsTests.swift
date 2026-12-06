@@ -121,4 +121,39 @@ struct ClaudeResumeHookSettingsTests {
         #expect(!settingsObject.keys.contains("hooks"))
         #expect(!settingsObject.keys.contains("preferredNotifChannel"))
     }
+
+    @Test("Resume drops the launch name so a later /rename survives restores")
+    func resumeDropsLaunchName() throws {
+        let argv = try #require(
+            AgentResumeArgv().builtInKind(
+                kind: "claude",
+                sessionId: "s",
+                executablePath: "/Users/a/.local/bin/claude",
+                arguments: ["/Users/a/.local/bin/claude", "--name=Investigate & Planning", "--model", "claude-opus-5-5", "-n", "other", "--name", "third", "--dangerously-skip-permissions"]
+            )
+        )
+        #expect(argv == ["claude", "--resume", "s", "--model", "claude-opus-5-5", "--dangerously-skip-permissions"])
+    }
+
+    @Test("A tool rule with spaces stays with its option, and an option saved without its value is left out")
+    func toolRulesSurviveAndDanglingOptionsNeverBlockRestore() throws {
+        let kept = try #require(
+            AgentResumeArgv().builtInKind(
+                kind: "claude",
+                sessionId: "s",
+                executablePath: "/Users/a/.local/bin/claude",
+                arguments: ["/Users/a/.local/bin/claude", "--model", "haiku", "--allowedTools", "Bash(cmux tell:*)", "Read"]
+            )
+        )
+        #expect(kept == ["claude", "--resume", "s", "--model", "haiku", "--allowedTools", "Bash(cmux tell:*)", "Read"])
+        let dangling = try #require(
+            AgentResumeArgv().builtInKind(
+                kind: "claude",
+                sessionId: "s",
+                executablePath: "/Users/a/.local/bin/claude",
+                arguments: ["/Users/a/.local/bin/claude", "--model", "haiku", "--allowedTools"]
+            )
+        )
+        #expect(dangling == ["claude", "--resume", "s", "--model", "haiku"])
+    }
 }

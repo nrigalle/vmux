@@ -3015,7 +3015,7 @@ final class TabManagerNotificationFocusTests: XCTestCase {
     func testFocusTabFromNotificationClearsSplitZoomBeforeFocusingTargetPanel() {
         let manager = TabManager()
         guard let workspace = manager.selectedWorkspace,
-              let leftPanelId = workspace.focusedPanelId,
+              let leftPanelId = (workspace.focusedPanelId ?? workspace.openTerminalForVmuxTests()?.id),
               let rightPanel = workspace.newTerminalSplit(from: leftPanelId, orientation: .horizontal) else {
             XCTFail("Expected split setup to succeed")
             return
@@ -3049,7 +3049,7 @@ final class TabManagerNotificationFocusTests: XCTestCase {
     func testClosingSelectedTabInZoomedPaneKeepsZoomAndFocusesNextTab() {
         let manager = TabManager()
         guard let workspace = manager.selectedWorkspace,
-              let firstPanelId = workspace.focusedPanelId,
+              let firstPanelId = (workspace.focusedPanelId ?? workspace.openTerminalForVmuxTests()?.id),
               let firstPaneId = workspace.bonsplitController.focusedPaneId,
               workspace.newTerminalSplit(from: firstPanelId, orientation: .horizontal) != nil,
               let secondTabPanel = workspace.newTerminalSurface(inPane: firstPaneId, focus: true) else {
@@ -3174,7 +3174,7 @@ final class TabManagerNotificationFocusTests: XCTestCase {
             }
         }
         guard let workspace = manager.selectedWorkspace,
-              let leftPanelId = workspace.focusedPanelId,
+              let leftPanelId = (workspace.focusedPanelId ?? workspace.openTerminalForVmuxTests()?.id),
               let rightPanel = workspace.newTerminalSplit(from: leftPanelId, orientation: .horizontal) else {
             XCTFail("Expected split terminal panels")
             return

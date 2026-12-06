@@ -169,6 +169,9 @@ public struct AgentLaunchEnvironmentPolicy: Sendable {
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
+        // Vmux's account switch marks the account a launch chose (`default` has no slot
+        // directory to show it), so a restore stays on that account. A name, not a secret.
+        "VMUX_CLAUDE_ACCOUNT",
     ]
 
     private static let sortedSafeEnvironmentKeys = safeEnvironmentKeys.sorted()

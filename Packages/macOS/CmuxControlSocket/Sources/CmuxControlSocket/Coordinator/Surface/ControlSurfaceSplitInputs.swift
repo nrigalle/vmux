@@ -37,6 +37,9 @@ public struct ControlSurfaceSplitInputs: Sendable, Equatable {
     public let requestedFocus: Bool
     /// The clamped `[0.1, 0.9]` initial divider position, or `nil`.
     public let initialDividerPosition: Double?
+    /// Whether the new terminal goes beside the whole workspace (`whole: true`,
+    /// "New Column" / "New Row") instead of beside the source surface's pane.
+    public let wholeWorkspace: Bool
 
     /// Creates surface-split inputs.
     public init(
@@ -53,7 +56,8 @@ public struct ControlSurfaceSplitInputs: Sendable, Equatable {
         startupEnvironment: [String: String],
         clientUnsupportedRemoteTmuxOptions: [String],
         requestedFocus: Bool,
-        initialDividerPosition: Double?
+        initialDividerPosition: Double?,
+        wholeWorkspace: Bool = false
     ) {
         self.directionRaw = directionRaw
         self.typeRaw = typeRaw
@@ -69,5 +73,6 @@ public struct ControlSurfaceSplitInputs: Sendable, Equatable {
         self.clientUnsupportedRemoteTmuxOptions = clientUnsupportedRemoteTmuxOptions
         self.requestedFocus = requestedFocus
         self.initialDividerPosition = initialDividerPosition
+        self.wholeWorkspace = wholeWorkspace
     }
 }

@@ -14,7 +14,7 @@ struct TabManagerNotificationFocusRegressionTests {
     func focusTabFromNotificationAcceptsBonsplitSurfaceIdForNestedTabNotification() async throws {
         let manager = TabManager()
         let workspace = try #require(manager.selectedWorkspace)
-        let firstPanelId = try #require(workspace.focusedPanelId)
+        let firstPanelId = try #require(workspace.focusedPanelId ?? workspace.openTerminalForVmuxTests()?.id)
         let paneId = try #require(workspace.bonsplitController.focusedPaneId)
         _ = workspace.newTerminalSurface(inPane: paneId, focus: false)
         let thirdPanel = try #require(workspace.newTerminalSurface(inPane: paneId, focus: false))

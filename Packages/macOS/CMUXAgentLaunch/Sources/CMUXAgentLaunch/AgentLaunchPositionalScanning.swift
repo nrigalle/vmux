@@ -58,6 +58,12 @@ extension AgentLaunchSanitizer {
             }
             guard let consumedPromptBoundary = consumePromptBoundaryOption(arg, args: args, index: &index, width: width, policy: policy, result: &result) else { return nil }
             if consumedPromptBoundary { continue }
+            // An option that needs a value but kept none would stop the agent from starting on
+            // restore ("argument missing"): leave it out rather than replay it alone.
+            if width == 1, !arg.contains("="), policy.valueOptions.contains(arg) {
+                index += 1
+                continue
+            }
             result.append(contentsOf: args[index..<min(args.count, index + width)])
             index += width
         }
@@ -151,7 +157,7 @@ extension AgentLaunchSanitizer {
             while end < args.count,
                   !args[end].hasPrefix("-"),
                   !stopVariadicAtPositionals.contains(args[end]),
-                  variadicValueCanContinue(args[end], policy: policy) {
+                  variadicValueCanContinue(args[end], option: arg, policy: policy) {
                 end += 1
             }
             return max(1, end - index)
@@ -178,9 +184,22 @@ extension AgentLaunchSanitizer {
         return 2
     }
 
-    static func variadicValueCanContinue(_ value: String, policy: Policy) -> Bool {
+    static func variadicValueCanContinue(_ value: String, option: String, policy: Policy) -> Bool {
         guard policy.scansOptionsPastPositionals else { return true }
+        if toolListOptions.contains(option), looksLikeToolRule(value) { return true }
         return looksLikeGreedyOptionalValue(value)
+    }
+
+    /// Options whose values are tool rules such as `Bash(git log:*)`.
+    static let toolListOptions: Set<String> = [
+        "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools", "--tools",
+    ]
+
+    /// A tool rule, or a comma list of them: a tool name with an optional parenthesised pattern,
+    /// which may hold spaces (`Bash(cmux tell:*)`). Without this, such a value read as a prompt and
+    /// its option was saved alone, so the restored agent refused to start.
+    static func looksLikeToolRule(_ value: String) -> Bool {
+        value.range(of: #"^[A-Za-z][A-Za-z0-9_.:-]*(\([^()]*\))?(\s*,\s*[A-Za-z][A-Za-z0-9_.:-]*(\([^()]*\))?)*$"#, options: .regularExpression) != nil
     }
 
     static func looksLikeOptionalValue(_ value: String, following: String?) -> Bool {

@@ -1403,6 +1403,7 @@ class TabManager: ObservableObject {
             title: title,
             titleSource: titleSource,
             workingDirectory: workingDirectory,
+            initialSurface: traceInitialSurface(terminalInput: initialTerminalInput),
             initialTerminalInput: initialTerminalInput,
             autoWelcomeIfNeeded: autoWelcomeIfNeeded
         ) != nil else {
@@ -1508,6 +1509,9 @@ class TabManager: ObservableObject {
             switch initialSurface {
             case .terminal:
                 defaultTitle = "Terminal \(nextTabCount)"
+            case .empty:
+                // Trace: an empty workspace is a folder, named after it.
+                defaultTitle = traceFolderTitle(workingDirectory)
             case .browser:
                 // Match the browser surface's blank new-tab title; the
                 // single-panel title sync keeps the workspace title following
@@ -3548,7 +3552,8 @@ class TabManager: ObservableObject {
     }
 
     func closeWorkspaceOnLastSurfacePreferenceEnabled() -> Bool {
-        settings.value(for: settingsCatalog.app.keepWorkspaceOpenWhenClosingLastSurface)
+        // Trace keeps a workspace open, empty, after its last surface closes.
+        !traceKeepsEmptyWorkspaces && settings.value(for: settingsCatalog.app.keepWorkspaceOpenWhenClosingLastSurface)
     }
 
     private func closePanelWithConfirmation(tab: Workspace, panelId: UUID) {
@@ -3778,8 +3783,8 @@ class TabManager: ObservableObject {
         }
 
         // Child-exit on the last panel should collapse the workspace, matching explicit close
-        // semantics (and close the window when it was the last workspace).
-        if tab.panels.count <= 1 {
+        // semantics (and close the window when it was the last workspace). Trace keeps it open empty.
+        if tab.panels.count <= 1, !traceKeepsEmptyWorkspaces {
             if tabs.count <= 1 {
                 if let app = AppDelegate.shared {
                     // Notification cleanup belongs to the committed outcome:
@@ -4491,6 +4496,7 @@ class TabManager: ObservableObject {
     func focusTabFromNotification(
         _ tabId: UUID,
         surfaceId: UUID? = nil,
+        revealsTrace: Bool = true,
         completion: ((Bool) -> Void)? = nil,
         effectIsCurrent:
             @escaping @MainActor @Sendable () -> Bool = { true }
@@ -4515,6 +4521,9 @@ class TabManager: ObservableObject {
             return false
         }
         let desiredPanelId = requestedPanelId ?? tab.focusedPanelId
+        // A Trace page over the terminals (Workflows) would hide the one asked for. Only for
+        // the person's own action: a passive refocus passes false and leaves the page as it is.
+        if revealsTrace { traceRevealTerminals(ofWorkspace: tabId) }
 #if DEBUG
         if let desiredPanelId {
             AppDelegate.shared?.armJumpUnreadFocusRecord(tabId: tabId, surfaceId: desiredPanelId)
@@ -7233,6 +7242,7 @@ extension TabManager {
                 title: workspaceSnapshot.processTitle,
                 workingDirectory: workspaceSnapshot.currentDirectory,
                 portOrdinal: ordinal,
+                initialSurface: traceInitialSurface(restoring: workspaceSnapshot),
                 tabDragTransferRegistry: tabDragTransferRegistry,
                 settings: settings,
                 sshClipboardWriteTrustStore: sshClipboardWriteTrustStore,
@@ -7270,6 +7280,7 @@ extension TabManager {
                 id: fallbackWorkspaceId,
                 title: "Terminal 1",
                 portOrdinal: ordinal,
+                initialSurface: traceInitialSurface(terminalInput: nil),
                 tabDragTransferRegistry: tabDragTransferRegistry,
                 settings: settings,
                 sshClipboardWriteTrustStore: sshClipboardWriteTrustStore,

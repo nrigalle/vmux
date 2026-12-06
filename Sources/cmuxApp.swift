@@ -578,7 +578,9 @@ struct cmuxApp: App {
                 }
             }
 
-#if DEBUG
+// The menu bar stays short: the two debug menus are built only on request
+// (`-D CMUX_DEBUG_MENUS`), and Usage takes the place of History below.
+#if DEBUG && CMUX_DEBUG_MENUS
             CommandMenu("Update Pill") {
                 Button("Show Update Pill") {
                     appDelegate.showUpdatePill(nil)
@@ -654,7 +656,7 @@ struct cmuxApp: App {
                 .disabled(!snapshot.hasNotifications)
             }
 
-#if DEBUG
+#if DEBUG && CMUX_DEBUG_MENUS
             CommandMenu("Debug") {
                 Button("New Tab With Lorem Search Text") {
                     appDelegate.openDebugLoremTab(nil)
@@ -1107,7 +1109,7 @@ struct cmuxApp: App {
             }
         }
         helpCommands
-        historyCommands
+        usageCommands
         cloudCommands
         CommandGroup(after: .toolbar) {
             splitCommandButton(title: String(localized: "menu.view.toggleLeftSidebar", defaultValue: "Toggle Left Sidebar"), shortcut: menuShortcut(for: .toggleSidebar)) {
@@ -1261,6 +1263,8 @@ struct cmuxApp: App {
             splitCommandButton(title: String(localized: "menu.view.splitDown", defaultValue: "Split Down"), shortcut: menuShortcut(for: .splitDown)) {
                 performSplitFromMenu(direction: .down)
             }
+
+            wholeSplitCommandButtons()
 
             if offersBrowserMenuItems {
                 splitCommandButton(title: String(localized: "menu.view.splitBrowserRight", defaultValue: "Split Browser Right"), shortcut: menuShortcut(for: .splitBrowserRight)) {

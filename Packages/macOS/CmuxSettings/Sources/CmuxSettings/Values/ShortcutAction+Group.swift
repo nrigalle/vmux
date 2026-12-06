@@ -32,7 +32,8 @@ extension ShortcutAction {
              .clearScreenKeepScrollback:
             return .navigation
         case .focusLeft, .focusRight, .focusUp, .focusDown,
-             .focusPreviousPane, .focusNextPane, .focusPaneByNumber, .splitRight, .splitDown, .newPaneAutoLayout,
+             .focusPreviousPane, .focusNextPane, .focusPaneByNumber, .splitRight, .splitDown,
+             .newColumn, .newRow, .newColumnLeft, .newRowUp, .newPaneAutoLayout,
              .toggleSplitZoom, .increaseWorkspaceTerminalFontSize,
              .decreaseWorkspaceTerminalFontSize, .resetWorkspaceTerminalFontSize,
              .equalizeSplits, .resizePaneLeft, .resizePaneRight,

@@ -1004,6 +1004,8 @@ struct ContentView: View {
     @StateObject private var fullscreenControlsViewModel = TitlebarControlsViewModel()
     @StateObject private var fileExplorerStore = FileExplorerStore()
     @StateObject private var sessionIndexStore = SessionIndexStore()
+    /// This window's Trace layer: sidebar, workspace pages and terminal insets.
+    @State private var trace = CmuxTraceWindowAdapter()
     @StateObject private var selectedWorkspaceDirectoryObserver = SelectedWorkspaceDirectoryObserver()
     @State private var commandPaletteOverlayRenderModel = CommandPaletteOverlayRenderModel()
     @State private var tmuxOverlayExperiment = TmuxOverlayExperimentTargetObserver()
@@ -1743,6 +1745,7 @@ struct ContentView: View {
                 sidebar
             }
         }
+        .environment(trace)
         .modifier(SidebarWidthFrameModifier(layout: sidebarLayout))
         .frame(maxHeight: .infinity, alignment: .topLeading)
         .background(SidebarPointerEventHost(
@@ -1839,7 +1842,8 @@ struct ContentView: View {
             ZStack {
                 ForEach(mountedWorkspaces) { tab in
                     let isSelectedWorkspace = selectedWorkspaceId == tab.id
-                    let isPresentedWorkspace = isSelectedWorkspace && isShowingWorkspaces
+                    // A Trace page over the terminals (Workflows, a dashboard) hides them too.
+                    let isPresentedWorkspace = isSelectedWorkspace && isShowingWorkspaces && !trace.coversTerminals
                     // Never retain a live source workspace as a loading cover:
                     // that makes mount ownership depend on a later frame signal.
                     WorkspaceContentView(
@@ -1869,6 +1873,11 @@ struct ContentView: View {
             .opacity(sidebarSelectionState.selection == .tabs ? 1 : 0)
             .allowsHitTesting(sidebarSelectionState.selection == .tabs)
             .accessibilityHidden(sidebarSelectionState.selection != .tabs)
+            .padding(trace.terminalInsets)
+            // Trace pages sit over the workspaces; Chief Home hides both alike.
+            if trace.isEnabled, sidebarSelectionState.selection == .tabs {
+                CmuxTraceContentHost(adapter: trace, tabManager: tabManager, workspace: tabManager.selectedWorkspace)
+            }
         }
         .modifier(WorkspacePresentationModeContentTopPaddingModifier(
             isFullScreen: isFullScreen,
@@ -8878,6 +8887,7 @@ struct ContentView: View {
             )
         )
         contributions.append(contentsOf: paneSizingContributions(subtitle: workspaceSubtitle))
+        contributions.append(contentsOf: wholeSplitContributions(subtitle: workspaceSubtitle))
         contributions.append(
             contentsOf: Self.commandPaletteShortcutParityContributions(
                 workspaceSubtitle: workspaceSubtitle,
@@ -9789,6 +9799,7 @@ struct ContentView: View {
             }
         }
         registerPaneResizeHandlers(&registry) { observedWindow ?? NSApp.keyWindow ?? NSApp.mainWindow }
+        registerWholeSplitHandlers(&registry) { observedWindow ?? NSApp.keyWindow ?? NSApp.mainWindow }
         registerBrowserKeepPageActiveCommandHandler(&registry, performBrowserAction: performBrowserAction)
         registerShortcutParityCommandHandlers(
             &registry,
@@ -11427,6 +11438,7 @@ extension SidebarDragState {
 /// open context menu). All other rows transition live.
 struct VerticalTabsSidebar: View, Equatable {
     @Environment(\.cmuxAccentColor) private var cmuxAccent
+    @Environment(CmuxTraceWindowAdapter.self) private var trace: CmuxTraceWindowAdapter?
     // Equatable gates only parent-driven re-evaluation: closures and
     // Bindings are excluded on purpose (recreated per parent eval but
     // functionally identical), and every data source the body renders from
@@ -12044,7 +12056,19 @@ struct VerticalTabsSidebar: View, Equatable {
         )
         let _ = SidebarProfilingSignposts.end(signpost)
         ZStack(alignment: .bottomLeading) {
-            if CmuxExtensionSidebarSelection.resolvesToDefaultSidebar(effectiveProviderId: effectiveExtensionSidebarProviderId) {
+            // Trace replaces the classic workspace list; it keeps the titlebar strip's drag and
+            // double-click behavior and the minimal-mode controls.
+            if let trace, trace.isEnabled {
+                CmuxTraceSidebarHost(adapter: trace, tabManager: tabManager, tabs: tabs, isPresented: isPresented, sidebarUnread: sidebarUnread)
+                    .overlay(alignment: .top) {
+                        WindowDragHandleView()
+                            .frame(height: sidebarTitlebarInteractionHeight)
+                            .background(TitlebarDoubleClickMonitorView())
+                    }
+                    .overlay(alignment: .topLeading) {
+                        minimalModeSidebarTitlebarControlsOverlay()
+                    }
+            } else if CmuxExtensionSidebarSelection.resolvesToDefaultSidebar(effectiveProviderId: effectiveExtensionSidebarProviderId) {
                 workspaceScrollArea(renderContext: renderContext)
             } else {
                 extensionSidebarScrollArea(renderContext: renderContext)

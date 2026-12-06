@@ -589,7 +589,27 @@ public struct AgentResumeArgv: Sendable, Equatable {
         guard let preserved = AgentLaunchSanitizer.preservedArguments(kind: "claude", args: parts.tail) else {
             return nil
         }
-        return ["claude", "--resume", sessionId] + preserved
+        return ["claude", "--resume", sessionId] + Self.droppingSessionName(preserved)
+    }
+
+    /// Drops `--name`/`-n`: a resumed Claude session keeps the name saved in its transcript,
+    /// including a later `/rename`, while replaying the launch name would undo that rename on
+    /// every restore.
+    static func droppingSessionName(_ arguments: [String]) -> [String] {
+        var kept: [String] = []
+        var index = arguments.startIndex
+        while index < arguments.endIndex {
+            let argument = arguments[index]
+            if argument == "--name" || argument == "-n" {
+                index += 2
+            } else if argument.hasPrefix("--name=") {
+                index += 1
+            } else {
+                kept.append(argument)
+                index += 1
+            }
+        }
+        return kept
     }
 
     private func withOption(

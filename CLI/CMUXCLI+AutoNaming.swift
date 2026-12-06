@@ -623,6 +623,13 @@ struct AutoNamingEngine: Sendable {
             guard let role = object["type"] as? String, role == "user" || role == "assistant" else {
                 continue
             }
+            if role == "user" {
+                let origin = (object["origin"] as? [String: Any])?["kind"] as? String
+                let source = object["promptSource"] as? String
+                let human = origin.map { $0 == "human" || $0 == "composer" }
+                    ?? (source == nil || source == "typed" || source == "sdk")
+                guard human else { continue }
+            }
             guard let message = object["message"] as? [String: Any] else { continue }
             var text = ""
             if let content = message["content"] as? String {

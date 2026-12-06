@@ -85,9 +85,14 @@ extension ShortcutAction {
     /// New defaults on a stroke that people may already have bound by hand.
     /// While the action sits on its implicit default, any explicit binding of
     /// another action on that stroke keeps it. Cmd+Shift+B was Open Browser's
-    /// default before it moved to Cmd+Shift+L.
+    /// default before it moved to Cmd+Shift+L. New Column / New Row took the
+    /// browser splits' former strokes: a browser split bound there on purpose
+    /// keeps it, an unbound one says nothing about them.
     private var builtInDefaultYieldsToExplicitBindings: Bool {
-        self == .jumpToLastPrompt
+        switch self {
+        case .jumpToLastPrompt, .newColumn, .newRow: return true
+        default: return false
+        }
     }
 
     private var legacyActionDisplacingBuiltInDefault: ShortcutAction? {

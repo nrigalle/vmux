@@ -4213,8 +4213,20 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     private var appliedColorScheme: ghostty_color_scheme_e?
     private var lastLoggedSurfaceBackgroundSignature: String?
     private var lastLoggedWindowBackgroundSignature: String?
-    private var keySequence: [ghostty_input_trigger_s] = []
-    private var keyTables: [String] = []
+    // A key sequence and key tables live in the terminal's runtime, which reports each
+    // change and reports nothing when it is released (hibernation, teardown, a stale
+    // pointer). This view outlives its runtime, so what a runtime reported is kept with that
+    // runtime's identity and reads as nothing once another one is attached; otherwise a key
+    // table left active would keep holding keys back after the runtime that set it is gone.
+    private var reportedKeySequence: [ghostty_input_trigger_s] = []
+    private var reportedKeyTables: [String] = []
+    /// The runtime that reported them; nil while both are empty, which keeps the reads cheap.
+    private var keyStateRuntime: GhosttyMouseSessionLedger.SurfaceIdentity?
+    private var isKeyStateOfAttachedRuntime: Bool {
+        keyStateRuntime != nil && keyStateRuntime == currentGhosttyMouseSurfaceIdentity
+    }
+    private var keySequence: [ghostty_input_trigger_s] { isKeyStateOfAttachedRuntime ? reportedKeySequence : [] }
+    private var keyTables: [String] { isKeyStateOfAttachedRuntime ? reportedKeyTables : [] }
     fileprivate private(set) var keyboardCopyModeActive = false
     private var wordPathHoverActive = false
     private var keyboardCopyModeConsumedKeyUps: Set<UInt16> = []
@@ -6914,6 +6926,13 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             return multiLineClipboardPlainText != nil
         case #selector(splitHorizontally(_:)), #selector(splitVertically(_:)):
             return canSplitCurrentSurface()
+        case #selector(addWholeWorkspaceSplit(_:)):
+            // A remote tmux mirror's layout belongs to tmux: no local column.
+            guard let surfaceId = terminalSurface?.id,
+                  AppDelegate.shared?.remoteTmuxController.isMirrorPaneSurface(surfaceId) != true else {
+                return false
+            }
+            return canSplitCurrentSurface()
         case #selector(beginPaneSwapSelection(_:)):
             return PaneSwapSelectionController().canBegin(from: terminalSurface)
         case #selector(copyWorkspaceAndSurfaceIdentifiers(_:)):
@@ -7111,6 +7130,19 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             ghostty_surface_set_focus(surface, false)
         }
         return result
+    }
+
+    /// True only while `keyDown` hands AppKit a held key's repeat with no
+    /// composition open. `inputContext` is then nil, so AppKit's key bindings
+    /// insert the repeat (through `insertText(_:)`) and the input methods never
+    /// see it. macOS press-and-hold is one of them and stays on for the app's
+    /// text fields: it would swallow the repeats into its accent menu. macOS
+    /// reads that setting once per process, so it cannot follow focus.
+    private(set) var readsKeyRepeatWithoutInputMethods = false
+
+    /// The input methods' context, nil while a held key's repeat bypasses them.
+    override var inputContext: NSTextInputContext? {
+        readsKeyRepeatWithoutInputMethods ? nil : super.inputContext
     }
 
     // For NSTextInputClient - accumulates text during key events
@@ -7618,6 +7650,9 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         let interpretTimingStart = CmuxTypingTiming.start()
         let interpretPhaseStart = ProcessInfo.processInfo.systemUptime
 #endif
+        // A held key's repeat with nothing being composed bypasses the input
+        // methods, so press-and-hold never swallows it into the accent menu.
+        readsKeyRepeatWithoutInputMethods = event.isARepeat && !markedTextBefore
 #if DEBUG
         if let debugTextInputEventHandler = Self.debugTextInputEventHandler {
             let handled = debugTextInputEventHandler(self, textInputEvent)
@@ -7630,6 +7665,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
 #else
         interpretKeyEvents([textInputEvent])
 #endif
+        readsKeyRepeatWithoutInputMethods = false
 #if DEBUG
         interpretMs = (ProcessInfo.processInfo.systemUptime - interpretPhaseStart) * 1000.0
         CmuxTypingTiming.logDuration(
@@ -8516,14 +8552,35 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     }
 
     func updateKeySequence(_ action: ghostty_action_key_sequence_s) {
+        guard beginKeyStateReport() else { return }
         if action.active {
-            keySequence.append(action.trigger)
+            reportedKeySequence.append(action.trigger)
         } else {
-            keySequence.removeAll()
+            reportedKeySequence.removeAll()
         }
+        endKeyStateReport()
+    }
+
+    /// Before a report of the attached runtime changes the cached key state, drops what
+    /// another runtime left. False without a live runtime: the report then comes from one
+    /// already released, and is ignored.
+    private func beginKeyStateReport() -> Bool {
+        guard let runtime = currentGhosttyMouseSurfaceIdentity else { return false }
+        if keyStateRuntime != runtime {
+            reportedKeySequence.removeAll()
+            reportedKeyTables.removeAll()
+            keyStateRuntime = runtime
+        }
+        return true
+    }
+
+    /// An empty key state belongs to no runtime (see `keyStateRuntime`).
+    private func endKeyStateReport() {
+        if reportedKeySequence.isEmpty, reportedKeyTables.isEmpty { keyStateRuntime = nil }
     }
 
     func updateKeyTable(_ action: ghostty_action_key_table_s) {
+        guard beginKeyStateReport() else { return }
         switch action.tag {
         case GHOSTTY_KEY_TABLE_ACTIVATE:
             let namePtr = action.value.activate.name
@@ -8535,14 +8592,15 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             } else {
                 name = ""
             }
-            keyTables.append(name)
+            reportedKeyTables.append(name)
         case GHOSTTY_KEY_TABLE_DEACTIVATE:
-            _ = keyTables.popLast()
+            _ = reportedKeyTables.popLast()
         case GHOSTTY_KEY_TABLE_DEACTIVATE_ALL:
-            keyTables.removeAll()
+            reportedKeyTables.removeAll()
         default:
             break
         }
+        endKeyStateReport()
 
         terminalSurface?.hostedView.syncKeyStateIndicator(text: currentKeyStateIndicatorText)
     }
@@ -9891,6 +9949,22 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             accessibilityDescription: nil
         )
 
+        // New Column / New Row: beside the whole workspace, not this pane.
+        for (action, direction) in AppDelegate.wholeSplitShortcutActions {
+            let item = menu.addItem(
+                withTitle: action.label,
+                action: #selector(addWholeWorkspaceSplit(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = action.rawValue
+            applyConfiguredMenuShortcut(KeyboardShortcutSettings.menuShortcut(for: action), to: item)
+            item.image = NSImage(
+                systemSymbolName: direction.isHorizontal ? "rectangle.split.3x1" : "rectangle.split.1x2",
+                accessibilityDescription: nil
+            )
+        }
+
         let swapPaneItem = menu.addItem(
             withTitle: CmuxPaneSwapStrings().swapWithSession,
             action: #selector(beginPaneSwapSelection(_:)),
@@ -9959,6 +10033,22 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
 
     @objc private func splitVertically(_ sender: Any?) {
         _ = splitCurrentSurface(direction: .right)
+    }
+
+    /// Pane context menu "New Column" / "New Row": a terminal beside the whole
+    /// workspace, inheriting this terminal's directory and connection.
+    @objc private func addWholeWorkspaceSplit(_ sender: NSMenuItem) {
+        guard let rawAction = sender.representedObject as? String,
+              let direction = AppDelegate.wholeSplitShortcutActions
+                .first(where: { $0.0.rawValue == rawAction })?.1,
+              let surfaceId = terminalSurface?.id,
+              let tabId,
+              let app = AppDelegate.shared,
+              let manager = app.tabManagerFor(tabId: tabId) ?? app.tabManager else {
+            NSSound.beep()
+            return
+        }
+        _ = manager.createWholeSplitOutcome(tabId: tabId, surfaceId: surfaceId, direction: direction)
     }
 
     @objc private func beginPaneSwapSelection(_ sender: Any?) {

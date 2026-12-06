@@ -914,8 +914,12 @@ struct AgentHookDeliveryQueueTests {
             environment["CMUX_AGENT_HOOK_STATE_DIR"]
         )
         let localHome = try #require(environment["HOME"])
-        let relayStateRoot = URL(fileURLWithPath: localHome, isDirectory: true)
-            .appendingPathComponent(".cmuxterm", isDirectory: true)
+        // An isolated app's own hook-state override roots relay state too.
+        let hostStateRoot = ProcessInfo.processInfo.environment["CMUX_AGENT_HOOK_STATE_DIR"]
+            .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
+            ?? URL(fileURLWithPath: localHome, isDirectory: true)
+                .appendingPathComponent(".cmuxterm", isDirectory: true)
+        let relayStateRoot = hostStateRoot
             .appendingPathComponent("relay-hook-state", isDirectory: true)
             .standardizedFileURL.path
         #expect(
@@ -1025,6 +1029,29 @@ struct AgentHookDeliveryQueueTests {
         #expect(event.environment["CMUX_WORKSPACE_ID"] == "workspace-large-launch")
         #expect(event.environment["CMUX_CLAUDE_PID"] == "8535")
         #expect(event.environment["CMUX_AGENT_LAUNCH_ARGV_B64"] == nil)
+    }
+
+    /// An isolated run sets the dead-letter override in the hook's terminal.
+    /// The app must admit that event (an unknown key rejects it whole) and
+    /// hand the override to the replaying CLI, or its dead letters land in
+    /// the user's real `~/.cmuxterm`.
+    @Test("A hook's dead-letter override is admitted and reaches the replay")
+    func deadLetterOverrideSurvivesQueueReplay() throws {
+        let event = try #require(AgentHookDeliveryEvent(params: [
+            "agent": "codex",
+            "subcommand": "stop",
+            "payload": #"{"session_id":"dead-letter-isolation"}"#,
+            "socket_path": "/tmp/cmux-test.sock",
+            "environment": [
+                "CMUX_SURFACE_ID": "surface-isolated",
+                "CMUX_AGENT_HOOK_STATE_DIR": "/tmp/isolated/hook-state",
+                "CMUX_AGENT_JOURNAL_DEAD_LETTER_PATH": "/tmp/isolated/dead-letter.jsonl",
+            ],
+        ]))
+        let environment = AgentHookDeliveryProcess(executableURLProvider: { nil })
+            .deliveryEnvironment(event: event, executableURL: URL(fileURLWithPath: "/bin/true"))
+        #expect(environment["CMUX_AGENT_JOURNAL_DEAD_LETTER_PATH"] == "/tmp/isolated/dead-letter.jsonl")
+        #expect(environment["CMUX_AGENT_HOOK_STATE_DIR"] == "/tmp/isolated/hook-state")
     }
 
     @Test("Lifecycle delivery retries one downstream process failure")

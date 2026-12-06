@@ -36,7 +36,10 @@ extension Workspace {
                 newPane.id.uuidString,
                 in: bonsplitController.treeSnapshot()
               ),
-              let transactionID = UUID(uuidString: split.id) else { return }
+              let transactionID = UUID(uuidString: split.id),
+              // A whole-workspace split puts the new pane beside a whole subtree:
+              // the original pane's frame is not that split's container then.
+              !isWholeWorkspaceSplitInProgress || Self.isDirectChild(originalPane, of: split) else { return }
         let originalTabs = bonsplitController.tabs(inPane: originalPane)
         let newTabs = bonsplitController.tabs(inPane: newPane)
         let originalTerminals = presentedTerminalHostedViews(forTabs: originalTabs)
@@ -125,6 +128,15 @@ extension Workspace {
             let hostedView = panel.hostedView
             return TerminalWindowPortalRegistry.isPresented(hostedView) ? hostedView : nil
         }
+    }
+
+    /// Whether `paneId` is one of the split's own two children, as after
+    /// splitting that pane, rather than a pane somewhere in a child subtree.
+    private static func isDirectChild(_ paneId: PaneID, of split: ExternalSplitNode) -> Bool {
+        let id = paneId.id.uuidString
+        if case .pane(let first) = split.first, first.id == id { return true }
+        if case .pane(let second) = split.second, second.id == id { return true }
+        return false
     }
 
     private static func frameInWindow(of view: NSView) -> NSRect? {

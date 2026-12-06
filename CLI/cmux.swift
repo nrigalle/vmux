@@ -293,6 +293,11 @@ struct ClaudeHookSessionRecord: Codable {
     /// recorded false: a pending cron leaves nothing in the transcript or
     /// process tree to show whether it still waits.
     var hadSessionCronsAtStop: Bool?
+    /// Vmux install A (16 Nov 2026): the last Stop's background tasks and session crons, bounded
+    /// and without command text, so the account switch's precautionary move skips a session
+    /// whose jobs a restart would end. Optional: older records and readers are unchanged.
+    var backgroundTasksAtStop: [ClaudeBackgroundWork.Task]? = nil
+    var sessionCronsAtStop: [ClaudeBackgroundWork.Cron]? = nil
     /// Unsandboxed Cursor shell calls that cmux asked Cursor to gate. The
     /// after/failure hooks do not carry a native approval decision, so the
     /// command identity is the only safe completion correlation available.
@@ -1449,6 +1454,8 @@ final class ClaudeHookSessionStore {
         updateRuntimeStatus: Bool = false,
         hadPendingBackgroundWorkAtStop: Bool? = nil,
         hadSessionCronsAtStop: Bool? = nil,
+        backgroundTasksAtStop: [ClaudeBackgroundWork.Task]? = nil,
+        sessionCronsAtStop: [ClaudeBackgroundWork.Cron]? = nil,
         title: String? = nil,
         markActive: Bool = false,
         turnId: String? = nil,
@@ -1509,6 +1516,8 @@ final class ClaudeHookSessionStore {
                 updateRuntimeStatus: updateRuntimeStatus,
                 hadPendingBackgroundWorkAtStop: hadPendingBackgroundWorkAtStop,
                 hadSessionCronsAtStop: hadSessionCronsAtStop,
+                backgroundTasksAtStop: backgroundTasksAtStop,
+                sessionCronsAtStop: sessionCronsAtStop,
                 title: title,
                 now: now
             )
@@ -1631,6 +1640,8 @@ final class ClaudeHookSessionStore {
                     superseded.runtimeStatus = .idle
                     superseded.hadPendingBackgroundWorkAtStop = nil
                     superseded.hadSessionCronsAtStop = nil
+                    superseded.backgroundTasksAtStop = nil
+                    superseded.sessionCronsAtStop = nil
                     superseded.updatedAt = now
                     state.sessions[supersededSessionId] = superseded
                     if ownsTargetSurface,
@@ -1683,6 +1694,8 @@ final class ClaudeHookSessionStore {
             record.runtimeStatus = .idle
             record.hadPendingBackgroundWorkAtStop = nil
             record.hadSessionCronsAtStop = nil
+            record.backgroundTasksAtStop = nil
+            record.sessionCronsAtStop = nil
             state.sessions[normalizedSessionId] = record
 
             for (workspaceId, activeSession) in state.activeSessionsByWorkspace
@@ -2069,6 +2082,8 @@ final class ClaudeHookSessionStore {
         updateRuntimeStatus: Bool,
         hadPendingBackgroundWorkAtStop: Bool? = nil,
         hadSessionCronsAtStop: Bool? = nil,
+        backgroundTasksAtStop: [ClaudeBackgroundWork.Task]? = nil,
+        sessionCronsAtStop: [ClaudeBackgroundWork.Cron]? = nil,
         title: String? = nil,
         now: TimeInterval
     ) {
@@ -2192,6 +2207,13 @@ final class ClaudeHookSessionStore {
         }
         if let hadSessionCronsAtStop {
             record.hadSessionCronsAtStop = hadSessionCronsAtStop
+        }
+        // A Stop payload without a list says nothing about it: the stored one is kept.
+        if let backgroundTasksAtStop {
+            record.backgroundTasksAtStop = backgroundTasksAtStop
+        }
+        if let sessionCronsAtStop {
+            record.sessionCronsAtStop = sessionCronsAtStop
         }
         record.updatedAt = now
     }
@@ -6478,6 +6500,12 @@ struct CMUXCLI {
             return
         }
 
+        // Team mode is removed from Vmux: its commands answer one line, also with --help and
+        // without a running app, instead of "Unknown command".
+        if Self.teamCommandNames.contains(command) {
+            throw CLIError(message: Self.teamRemovedMessage)
+        }
+
         // Check for --help/-h on subcommands before resolving sockets,
         // so help text is available even when cmux is not running.
         let preSeparatorArgs = commandArgs.firstIndex(of: "--").map { commandArgs[..<$0] } ?? commandArgs[...]
@@ -6528,6 +6556,10 @@ struct CMUXCLI {
         if command == "docs" { try runDocsCommand(commandArgs: commandArgs, jsonOutput: jsonOutput); return }
         if command == "chief", !chiefCommandNeedsSocket(commandArgs) { try runChiefCommand(commandArgs: commandArgs, jsonOutput: jsonOutput, environment: processEnv, bundleIdentifier: cliBundleIdentifier); return }
         if command == "welcome" { printWelcome(); return }
+        // Vmux account switch: every verb but `move` works without the app (CMUXCLI+ClaudeHookStopFailure.swift).
+        if command == "claude-account", runClaudeAccountCommandWithoutSocket(commandArgs: commandArgs) { return }
+        // Vmux teams (install A): every verb but `start` works without the app.
+        if command == "team", runVmuxTeamCommandWithoutSocket(commandArgs: commandArgs) { return }
         if command == "sessions" || command == "session-debug" { try runSessionsCommand(commandArgs: command == "session-debug" ? ["debug"] + commandArgs : commandArgs, jsonOutput: jsonOutput, processEnv: processEnv); return }
         if command == "glaeda" { try runGlaedaCommand(commandArgs: commandArgs); return }
         if command == "__sigpipe-probe" { try runSIGPIPEProbe(commandArgs: commandArgs); return }
@@ -8695,7 +8727,14 @@ struct CMUXCLI {
             )
 
         case "new-split":
-            let (wsArg, rem0) = parseOption(commandArgs, name: "--workspace")
+            // `--whole <direction>` asks for a column or row beside the whole
+            // workspace instead of a split of the surface's pane. A bare
+            // `--whole` with no direction is an error, not a flag.
+            if commandArgs.last == "--whole" {
+                throw CLIError(message: "new-split: --whole requires a direction (left|right|up|down)")
+            }
+            let (wholeArg, remWhole) = parseOption(commandArgs, name: "--whole")
+            let (wsArg, rem0) = parseOption(remWhole, name: "--workspace")
             let (panelArg, rem1) = parseOption(rem0, name: "--panel")
             let (sfArg, rem2) = parseOption(rem1, name: "--surface")
             let (focusOpt, rem3) = parseOption(rem2, name: "--focus")
@@ -8707,11 +8746,23 @@ struct CMUXCLI {
             let windowRaw = windowOpt ?? windowId
             let surfaceRaw = sfArg ?? panelArg ?? (wsArg == nil && windowRaw == nil ? ProcessInfo.processInfo.environment["CMUX_SURFACE_ID"] : nil)
             let workspaceArg = wsArg ?? callerWorkspace(owningSurface: surfaceRaw, windowRaw: windowRaw, client: client)
-            let direction = try validatedSplitDirection(rem5.first, commandName: "new-split")
-            if let unknown = rem5.dropFirst().first(where: { $0.hasPrefix("--") }) {
+            let direction: String
+            let positional: ArraySlice<String>
+            if let wholeArg {
+                direction = try validatedSplitDirection(wholeArg, commandName: "new-split --whole")
+                positional = rem5[...]
+            } else {
+                direction = try validatedSplitDirection(rem5.first, commandName: "new-split")
+                positional = rem5.dropFirst()
+            }
+            if let unknown = positional.first(where: { $0.hasPrefix("--") }) {
                 throw CLIError(message: "new-split: unknown flag '\(unknown)'")
             }
+            if wholeArg != nil, let extra = positional.first {
+                throw CLIError(message: "new-split: --whole takes the direction; unexpected '\(extra)'")
+            }
             var params: [String: Any] = ["direction": direction]
+            if wholeArg != nil { params["whole"] = true }
             let winId = try normalizeWindowHandle(windowRaw, client: client)
             if let winId { params["window_id"] = winId }
             let wsId = try normalizeWorkspaceHandle(workspaceArg, client: client, windowHandle: winId)
@@ -9289,12 +9340,18 @@ struct CMUXCLI {
         case "send":
             let (wsArg, rem0) = parseOption(commandArgs, name: "--workspace")
             let (sfArg, rem1) = parseOption(rem0, name: "--surface")
-            let (windowOpt, rem2) = parseOption(rem1, name: "--window")
+            let (windowOpt, rem2Window) = parseOption(rem1, name: "--window")
+            // Vmux install A2, point 5: `--to A,B,C` types into each pane in turn, then waits for
+            // every proof at once.
+            let (toArg, rem2) = parseOption(rem2Window, name: "--to")
             let windowRaw = windowOpt ?? windowId
-            let workspaceArg = wsArg ?? Self.callerWorkspaceForSurfaceHandle(sfArg, windowRaw: windowRaw)
-            let (usesPaste, force, textArgs) = Self.splitSendPasteFlag(rem2)
+            let workspaceArg = wsArg ?? Self.callerWorkspaceForSurfaceHandle(sfArg ?? toArg?.split(separator: ",").first.map(String.init), windowRaw: windowRaw)
+            let (usesPaste, force, prove, noWait, textArgs) = Self.splitSendFlags(rem2)
             let rawText = textArgs.dropFirst(textArgs.first == "--" ? 1 : 0).joined(separator: " ")
             guard !rawText.isEmpty else { throw CLIError(message: "send requires text") }
+            if toArg != nil, sfArg != nil || usesPaste {
+                throw CLIError(message: "send: --to cannot be combined with --surface or --paste")
+            }
             if usesPaste {
                 // Same path as `cmux paste`: the text goes out unchanged, so
                 // `\n`-style escapes are not rewritten.
@@ -9313,23 +9370,29 @@ struct CMUXCLI {
             } else {
                 let surfaceArg = sfArg ?? (wsArg == nil && windowRaw == nil ? ProcessInfo.processInfo.environment["CMUX_SURFACE_ID"] : nil)
                 let text = unescapeSendText(rawText)
-                var params: [String: Any] = ["text": text]
+                var base: [String: Any] = ["text": text]
                 let winId = try normalizeWindowHandle(windowRaw, client: client)
-                if let winId { params["window_id"] = winId }
+                if let winId { base["window_id"] = winId }
                 let wsId = try normalizeWorkspaceHandle(workspaceArg, client: client, windowHandle: winId)
-                if let wsId { params["workspace_id"] = wsId }
-                let sfId = try normalizeSurfaceHandle(surfaceArg, client: client, workspaceHandle: wsId, windowHandle: winId)
-                if let sfId { params["surface_id"] = sfId }
-                if !force {
-                    try ensureAgentPromptIsFree(
-                        for: Self.terminalInputWriteKind(forTypedText: text),
-                        command: "send",
-                        target: params,
-                        client: client
-                    )
+                if let wsId { base["workspace_id"] = wsId }
+                // Vmux install A2: one pane, or each pane of `--to` once (a pane named twice is
+                // typed into once).
+                let handles = toArg.map { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } } ?? [surfaceArg].compactMap { $0 }
+                if toArg != nil, handles.isEmpty { throw CLIError(message: "send: --to needs at least one pane") }
+                var targets: [(params: [String: Any], handle: String)] = []
+                var seenSurfaces = Set<String>()
+                for handle in handles.isEmpty ? [nil] : handles.map(Optional.some) {
+                    var params = base
+                    let sfId = try normalizeSurfaceHandle(handle, client: client, workspaceHandle: wsId, windowHandle: winId)
+                    if let sfId {
+                        params["surface_id"] = sfId
+                        guard seenSurfaces.insert(sfId.uppercased()).inserted else { continue }
+                    }
+                    targets.append((params, handle ?? sfId ?? "focused surface"))
                 }
-                let payload = try client.sendV2(method: "surface.send_text", params: params)
-                printV2Payload(payload, jsonOutput: jsonOutput, idFormat: idFormat, fallbackText: v2SendSummary(payload, idFormat: idFormat))
+                // The guarantee (plan points 1 to 6): agent panes are proven by their own submit
+                // event; other panes are typed as before.
+                try runKeystrokeSend(text: text, targets: targets, force: force, noWait: noWait, prove: prove || Self.submitProvesByDefault, client: client, jsonOutput: jsonOutput, idFormat: idFormat)
                 Self.printSendPasteHintIfNeeded(text)
             }
 
@@ -9799,6 +9862,10 @@ struct CMUXCLI {
                 jsonOutput: jsonOutput,
                 windowOverride: windowId
             )
+        case "claude-account":
+            runClaudeAccountMove(commandArgs: commandArgs, client: client)
+        case "team":
+            try runVmuxTeamStart(commandArgs: commandArgs, client: client)
         case "claude-hook":
             cliTelemetry.breadcrumb("claude-hook.dispatch")
             do {
@@ -22448,10 +22515,15 @@ struct CMUXCLI {
         case "new-split":
             return """
             Usage: cmux new-split <left|right|up|down> [flags]
+                   cmux new-split --whole <left|right|up|down> [flags]
 
-            Split the current pane in the given direction.
+            Split the current pane in the given direction. With --whole, add a
+            full-height column (left|right) or full-width row (up|down) beside the
+            whole workspace instead; the surface only lends its directory.
 
             Flags:
+              --whole <left|right|up|down>
+                                      New Column / New Row beside the whole workspace
               --workspace <id|ref>   Target workspace (default: $CMUX_WORKSPACE_ID)
               --surface <id|ref>     Surface to split from (default: $CMUX_SURFACE_ID)
               --panel <id|ref>       Alias for --surface
@@ -22463,6 +22535,7 @@ struct CMUXCLI {
             Example:
               cmux new-split right
               cmux new-split down --workspace workspace:1
+              cmux new-split --whole right
             """
         case "list-panes":
             return """
@@ -31776,6 +31849,9 @@ struct CMUXCLI {
                 // work: it must not mark the turn pending. Only authoritative
                 // background-work signals keep the turn out of Idle.
                 let hasUnsettledWork = stopFailure == nil && hasPendingBackgroundWork
+                // Every row of one stop carries one time and the provider's message, so a reader
+                // between two of them sees one failure, with its reason.
+                let stopOccurredAtMs = Self.semanticOccurredAtMs(parsedInput.rawObject) ?? Int64(Date().timeIntervalSince1970 * 1000)
 
                 // Update session with transcript summary and send completion notification.
                 let completion = stopFailure.map(claudeStopFailureSummary) ?? summarizeClaudeHookStop(
@@ -31803,6 +31879,8 @@ struct CMUXCLI {
                         // A payload that does not report crons may still have
                         // one, so the drain check must not settle it.
                         hadSessionCronsAtStop: hasClaudeSessionCrons(parsedInput) ?? true,
+                        backgroundTasksAtStop: ClaudeBackgroundWork.tasks(fromPayload: parsedInput.rawObject),
+                        sessionCronsAtStop: ClaudeBackgroundWork.crons(fromPayload: parsedInput.rawObject),
                         markActive: true,
                         allowsNewSessionReplacement: true
                     )
@@ -31833,13 +31911,16 @@ struct CMUXCLI {
                     pendingWork: hasUnsettledWork,
                     nativeEvent: reportedHookEventName(from: parsedInput) ?? "Stop",
                     detail: stopFailure?.journalDetail,
-                        attention: Self.semanticAttentionContext(parsedInput.rawObject),
-                        occurredAtMs: Self.semanticOccurredAtMs(parsedInput.rawObject),
+                    attention: Self.semanticAttentionContext(parsedInput.rawObject),
+                    occurredAtMs: stopOccurredAtMs,
                     store: sessionStore,
                     telemetry: telemetry
                 )
                 if let stopFailure {
                     try? setClaudeStopFailureStatus(stopFailure, client: client, workspaceId: workspaceId, surfaceId: surfaceId)
+                    if !relayOrigin {
+                        startClaudeAccountMoveIfNeeded(stopFailure, sessionId: parsedInput.sessionId, transcriptPath: hookTranscriptPath, workspaceId: workspaceId, surfaceId: surfaceId)
+                    }
                 } else if hasPendingBackgroundWork {
                     // The turn ended but a background task or scheduled wakeup is
                     // still live, so the pane is not idle — show it as still
@@ -31888,7 +31969,7 @@ struct CMUXCLI {
                     _ = try? sendV1Command(try semanticNotificationCommand(source: "claude", agentKey: Self.claudeCodeStatusKey,
                         sessionId: parsedInput.sessionId, workspaceId: workspaceId, surfaceId: surfaceId,
                         kind: stopFailure == nil ? .turnCompleted : .errorReported, rawObject: parsedInput.rawObject, payload: payload,
-                        pendingWork: hasUnsettledWork), client: client)
+                        pendingWork: hasUnsettledWork, occurredAtMs: stopOccurredAtMs, detail: stopFailure?.journalDetail), client: client)
                 }
                 printClaudeHookAck()
             } catch {
@@ -32341,7 +32422,10 @@ struct CMUXCLI {
                     case "Waiting":
                         journalKind = suppressNeedsInputState ? .stateChanged : .questionRequested
                     case "Error":
-                        journalKind = .errorReported
+                        // A prose-classified "Error" is a message, not a failure: the Stop
+                        // hook's StopFailure rows are the one authoritative error, so the
+                        // same failure never alerts twice.
+                        journalKind = .messagePublished
                     default:
                         journalKind = .stateChanged
                     }
@@ -32451,6 +32535,19 @@ struct CMUXCLI {
                     store: sessionStore,
                     telemetry: telemetry
                 )
+                printClaudeHookAck()
+                return
+            }
+            // Vmux account switch (14 Nov 2026): a session moved to another account is started
+            // again with the same session id, and the replaced process's SessionEnd can arrive
+            // after the new process registered. It must not remove the record of the process
+            // that replaced it: the session then had no record, or one with no pid, and the
+            // account watcher did not see it any more.
+            if let recordedPID = mappedSession?.pid,
+               let endingPID = ProcessInfo.processInfo.environment["CMUX_CLAUDE_PID"].flatMap({ Int($0) }),
+               recordedPID != endingPID, kill(pid_t(recordedPID), 0) == 0 {
+                didSendFeedTelemetry = true
+                telemetry.breadcrumb("claude-hook.session-end.replaced-process-skipped")
                 printClaudeHookAck()
                 return
             }
@@ -33795,6 +33892,10 @@ struct CMUXCLI {
         var sawTerminalTurn = false
         var sawRelevantTurn = turnId == nil
         var lastAssistantMessage: String?
+        // The turn closed with a final_answer item, even an empty one: an agent that chose to
+        // say nothing ended normally. It only rules out the synthesized no-final-response
+        // error; reported errors stay errors.
+        var sawFinalAnswer = false
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty,
@@ -33807,6 +33908,9 @@ struct CMUXCLI {
                 sawAssistantMessage = true
                 candidate = nil
                 candidateCanPublishBeforeTerminal = false
+            }
+            if (turnId == nil || sawRelevantTurn) && codexTranscriptLineIsFinalAnswer(object) {
+                sawFinalAnswer = true
             }
 
             guard (object["type"] as? String) == "event_msg",
@@ -33826,6 +33930,7 @@ struct CMUXCLI {
                 sawRelevantTurn = true
                 candidate = nil
                 candidateCanPublishBeforeTerminal = false
+                sawFinalAnswer = false
             case "error":
                 let payloadTurnId = firstString(in: payload, keys: ["turn_id", "turnId"])
                 if let turnId, let payloadTurnId {
@@ -33897,7 +34002,7 @@ struct CMUXCLI {
                     lastAssistantMessage = truncate(normalizedSingleLine(lastMessage), maxLength: 200)
                     candidate = nil
                     candidateCanPublishBeforeTerminal = false
-                } else if candidate == nil && !sawAssistantMessage {
+                } else if candidate == nil && !sawAssistantMessage && !sawFinalAnswer {
                     candidate = CodexHookFailureCandidate(
                         message: String(
                             localized: "agent.codex.error.noFinalResponse",
@@ -34165,6 +34270,18 @@ struct CMUXCLI {
             return false
         }
         return !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Whether a rollout line is the assistant's final_answer item, whatever its text: the
+    /// item Codex writes when a turn's answer is complete, also when the agent said nothing.
+    private func codexTranscriptLineIsFinalAnswer(_ object: [String: Any]) -> Bool {
+        guard (object["type"] as? String) == "response_item",
+              let payload = object["payload"] as? [String: Any],
+              (payload["type"] as? String) == "message",
+              (payload["role"] as? String) == "assistant" else {
+            return false
+        }
+        return (payload["phase"] as? String) == "final_answer"
     }
 
     private func codexTranscriptLineHasAssistantMessage(_ object: [String: Any]) -> Bool {
@@ -39211,6 +39328,9 @@ export default {
         // agent journal is what the sidebar reduces lifecycle state from, so
         // every action lane below emits exactly one of these (attributed to
         // the resolved target, or explicitly unattributed as a diagnostic).
+        // Every row of one hook call carries the same time, so a reader between
+        // a failed stop's two rows sees one failure, not two.
+        let hookOccurredAtMs = Self.semanticOccurredAtMs(input.rawObject) ?? Int64(Date().timeIntervalSince1970 * 1000)
         func emitJournal(
             _ kind: AgentJournalEventKind,
             workspaceId: String?,
@@ -39238,7 +39358,7 @@ export default {
                 declaredPhase: declaredPhase,
                 detail: detail,
                 attention: Self.semanticAttentionContext(input.rawObject),
-                occurredAtMs: Self.semanticOccurredAtMs(input.rawObject),
+                occurredAtMs: hookOccurredAtMs,
                 responseTimeout: responseTimeout,
                 deadline: deadline ?? cursorShellDeadline,
                 store: store,
@@ -41168,7 +41288,7 @@ export default {
                         surfaceId: surfaceId,
                         nativeEvent: "transcript-terminal",
                         attention: AgentAttentionContext(turnIdentity: priorTurnId),
-                        occurredAtMs: Self.semanticOccurredAtMs(input.rawObject),
+                        occurredAtMs: hookOccurredAtMs,
                         store: store,
                         telemetry: telemetry
                     )
@@ -41282,7 +41402,8 @@ export default {
                 let notifyCommand = try semanticNotificationCommand(source: def.name, agentKey: def.statusKey,
                     sessionId: sessionId, workspaceId: workspaceId, surfaceId: surfaceId,
                     kind: stopNotificationStatus == .error ? .errorReported : .turnCompleted,
-                    rawObject: input.rawObject, payload: payload, pendingWork: hasActiveBackgroundWork)
+                    rawObject: input.rawObject, payload: payload, pendingWork: hasActiveBackgroundWork,
+                    occurredAtMs: hookOccurredAtMs, detail: stopNotificationStatus == .error ? body : nil)
 #if DEBUG
                 agentHookDebugLog(
                     "agentHook.stop.notify agent=\(def.name) session=\(agentHookDebugShort(sessionId)) resumed=\(env["CMUX_AGENT_RESUME_LAUNCH"] == "1" ? 1 : 0) fallback=\(shouldPublishGrokStopFallbackNotification ? 1 : 0) workspace=\(agentHookDebugShort(workspaceId)) surface=\(agentHookDebugShort(surfaceId)) subtitleLen=\(subtitle.count) bodyLen=\(body.count)",
@@ -42725,6 +42846,14 @@ export default {
                 permissionMode = "plan"
             }
 
+            // A prompt the person queued while a turn ran is saved as an attachment.
+            if let attachment = obj["attachment"] as? [String: Any],
+               attachment["type"] as? String == "queued_command",
+               let kind = (attachment["origin"] as? [String: Any])?["kind"] as? String,
+               kind == "human" || kind == "composer", let text = attachment["prompt"] as? String {
+                lastUserMessage = truncate(normalizedSingleLine(text), maxLength: 1_000)
+            }
+
             guard let message = obj["message"] as? [String: Any],
                   let role = message["role"] as? String
             else {
@@ -42732,7 +42861,14 @@ export default {
             }
 
             if role == "user" {
-                if let text = extractMessageText(from: message) {
+                // Only a human prompt is the last user message: rows a plugin, a task
+                // notification or a tool injected stay out. Rows without an origin fall
+                // back to promptSource; older transcripts carry neither and count.
+                let origin = (obj["origin"] as? [String: Any])?["kind"] as? String
+                let promptSource = obj["promptSource"] as? String
+                let human = origin.map { $0 == "human" || $0 == "composer" }
+                    ?? (promptSource == nil || promptSource == "typed" || promptSource == "sdk")
+                if human, let text = extractMessageText(from: message) {
                     lastUserMessage = truncate(normalizedSingleLine(text), maxLength: 1_000)
                 }
                 continue

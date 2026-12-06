@@ -170,7 +170,7 @@ extension ExternalTreeNode {
 
     /// The smallest extent along the axis of `orientation` that keeps every
     /// pane in this subtree at `minimumExtent`.
-    private func requiredExtent(
+    func requiredExtent(
         orientation: String,
         minimumExtent: Double,
         dividerThickness: Double
@@ -196,7 +196,7 @@ extension ExternalTreeNode {
     }
 
     /// The extent along the axis covered by this subtree's pane frames.
-    private func axisExtent(isHorizontal: Bool) -> Double {
+    func axisExtent(isHorizontal: Bool) -> Double {
         guard let span = axisSpan(isHorizontal: isHorizontal) else { return 0 }
         return span.upperBound - span.lowerBound
     }

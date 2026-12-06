@@ -16,6 +16,8 @@ final class BrowserPaneDropTargetView: NSView {
     }
     private var activeZone: DropZone?
     private let transferDropRouter = PaneTransferDropRouter()
+    /// The workspace's outer drop band, asked before this pane's zones.
+    private let wholeEdgeDropRouter = WholeEdgeDropRouter()
     private let dropRoutingRegistration = PaneDropRoutingRegistration()
     weak var activeFileDropWebView: NSView?
     weak var preparedFileDropWebView: NSView?
@@ -193,6 +195,9 @@ final class BrowserPaneDropTargetView: NSView {
 #endif
             return false
         }
+        if wholeEdgeDropRouter.ownsDrag {
+            return wholeEdgeDropRouter.target != nil
+        }
 
         let location = convert(sender.draggingLocation, from: nil)
         if fileDropDisposition(sender) == .forwardToPage {
@@ -242,6 +247,9 @@ final class BrowserPaneDropTargetView: NSView {
             cmuxDebugLog("browser.paneDrop.perform allowed=0 reason=missingContext")
 #endif
             return false
+        }
+        if wholeEdgeDropRouter.ownsDrag {
+            return wholeEdgeDropRouter.perform(pasteboard: sender.draggingPasteboard, window: window)
         }
 
         let location = convert(sender.draggingLocation, from: nil)
@@ -360,6 +368,22 @@ final class BrowserPaneDropTargetView: NSView {
             return []
         }
 
+        let edgeAnswer = wholeEdgeDropRouter.update(
+            sender,
+            over: self,
+            workspaceId: dropContext.workspaceId,
+            paneId: dropContext.paneId,
+            isDockHosted: dropContext.isDockHosted
+        )
+        if edgeAnswer != .notEdgeDrop {
+            exitActiveFileDropWebView(sender)
+            activeZone = nil
+            slotView?.setPortalDragDropZone(nil)
+            transferDropRouter.feedback.clear()
+            // A refused band consumes the drag: no pane zone, no split.
+            return edgeAnswer == .accepted ? .move : []
+        }
+
         let zone = BrowserPaneDropRouting.zone(
             for: location,
             in: bounds.size,
@@ -437,6 +461,7 @@ final class BrowserPaneDropTargetView: NSView {
 
     private func clearDragState(phase: String) {
         transferDropRouter.feedback.clear()
+        wholeEdgeDropRouter.clear()
         guard activeZone != nil else { return }
         activeZone = nil
         slotView?.setPortalDragDropZone(nil)

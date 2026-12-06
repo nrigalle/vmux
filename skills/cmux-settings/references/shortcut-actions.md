@@ -96,7 +96,11 @@ Values for `shortcuts.bindings.<action>`:
 - `shortcuts.bindings.simulatorToggleAppearance`
 - `shortcuts.bindings.simulatorToggleSoftwareKeyboard`
 - `shortcuts.bindings.splitDown`
+- `shortcuts.bindings.newColumn`
+- `shortcuts.bindings.newColumnLeft`
 - `shortcuts.bindings.newPaneAutoLayout`
+- `shortcuts.bindings.newRow`
+- `shortcuts.bindings.newRowUp`
 - `shortcuts.bindings.splitRight`
 - `shortcuts.bindings.toggleSplitZoom`
 - `shortcuts.bindings.toggleTerminalCopyMode`

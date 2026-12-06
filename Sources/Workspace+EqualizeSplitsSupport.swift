@@ -50,7 +50,8 @@ extension Workspace {
     /// palette, Ghostty split passthrough), the browser split action, the
     /// v1/v2 socket split commands, and bonsplit's own split buttons. Session
     /// restore and layout builders skip it because they impose their own
-    /// divider positions. Only the run of same-orientation splits that holds
+    /// divider positions, and so do whole-workspace columns and rows, which
+    /// plan their own share and keep every other pane's proportions. Only the run of same-orientation splits that holds
     /// the new pane moves, so a vertical split never disturbs the widths of
     /// side-by-side panes, and dividers in unrelated rows keep their sizes.
     ///

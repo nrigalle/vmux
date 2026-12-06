@@ -283,9 +283,18 @@ extension CMUXCLI {
         }
     }
 
-    /// The hook-script directory path without creating it.
-    static func codexHookScriptsURL() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
+    /// The hook-script directory path without creating it. An isolated hook store
+    /// (`CMUX_AGENT_HOOK_STATE_DIR`, set by an isolated tagged build) keeps its scripts beside
+    /// it, so that build never rewrites the user's `~/.cmux/hooks`; ordinary launches keep it.
+    static func codexHookScriptsURL(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        if let state = environment["CMUX_AGENT_HOOK_STATE_DIR"], state.hasPrefix("/") {
+            return URL(fileURLWithPath: state, isDirectory: true)
+                .appendingPathComponent("codex-hook-scripts", isDirectory: true)
+        }
+        return homeDirectory
             .appendingPathComponent(".cmux", isDirectory: true)
             .appendingPathComponent("hooks", isDirectory: true)
     }

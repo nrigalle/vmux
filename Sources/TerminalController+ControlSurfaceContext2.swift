@@ -118,6 +118,11 @@ extension TerminalController {
         guard let ws = resolveSurfaceWorkspace(routing: routing, tabManager: tabManager) else {
             return .workspaceNotFound
         }
+        // A whole column or row needs a local split tree: refuse before any
+        // remote routing so a tmux mirror is never asked for a per-pane split.
+        if inputs.wholeWorkspace, !ws.supportsWholeSplit(sourcePanelId: nil) {
+            return .wholeSplitUnsupported
+        }
         if let remote = controlRemoteTmuxSurfaceSplit(
             workspace: ws,
             tabManager: tabManager,
@@ -139,6 +144,9 @@ extension TerminalController {
         }
         guard let targetSurfaceId, ws.panels[targetSurfaceId] != nil else {
             return .noFocusedSurface
+        }
+        if inputs.wholeWorkspace, !ws.supportsWholeSplit(sourcePanelId: targetSurfaceId) {
+            return .wholeSplitUnsupported
         }
         guard remoteRelayTargetIsCurrent(
             routing: routing,
@@ -226,7 +234,8 @@ extension TerminalController {
                 remotePTYSessionID: inputs.remotePTYSessionID,
                 suppressWorkspaceRemoteStartupCommand: useLocalContext,
                 allowTextBoxFocusDefault: false,
-                inheritStartupWork: false
+                inheritStartupWork: false,
+                wholeWorkspace: inputs.wholeWorkspace
             ) {
             case .created(let panel):
                 newId = panel.id
@@ -246,8 +255,9 @@ extension TerminalController {
         guard let newId else {
             return .createFailed
         }
-        // An explicit divider position wins over equalize-on-create.
-        if dividerPosition == nil {
+        // An explicit divider position wins over equalize-on-create, and a
+        // whole column or row never equalizes the panes it sits beside.
+        if dividerPosition == nil, !inputs.wholeWorkspace {
             ws.equalizeSplitsAfterCreatingSplitIfEnabled(newPanelId: newId)
         }
         return .created(

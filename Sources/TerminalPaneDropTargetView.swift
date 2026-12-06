@@ -17,6 +17,8 @@ final class PaneDropTargetView: NSView {
     }
     private var activeZone: DropZone?
     private let transferDropRouter = PaneTransferDropRouter()
+    /// The workspace's outer drop band, asked before this pane's zones.
+    private let wholeEdgeDropRouter = WholeEdgeDropRouter()
     private let dropRoutingRegistration = PaneDropRoutingRegistration()
     private let dropZoneOverlayView = NSView(frame: .zero)
     private lazy var dropZoneOverlayAnimator = PaneDropZoneOverlayAnimator(overlayView: dropZoneOverlayView)
@@ -147,6 +149,9 @@ final class PaneDropTargetView: NSView {
             transferDropRouter.clear()
             return false
         }
+        if wholeEdgeDropRouter.ownsDrag {
+            return wholeEdgeDropRouter.target != nil
+        }
         guard let container = transferDropRouter.container(for: dropContext) else {
             return false
         }
@@ -190,6 +195,9 @@ final class PaneDropTargetView: NSView {
             cmuxDebugLog("terminal.paneDrop.perform allowed=0 reason=missingContext")
 #endif
             return false
+        }
+        if wholeEdgeDropRouter.ownsDrag {
+            return wholeEdgeDropRouter.perform(pasteboard: sender.draggingPasteboard, window: window)
         }
 
         guard let container = transferDropRouter.container(for: dropContext) else {
@@ -300,6 +308,20 @@ final class PaneDropTargetView: NSView {
         guard let dropContext else {
             clearDragState(phase: "\(phase).reject")
             return []
+        }
+
+        let edgeAnswer = wholeEdgeDropRouter.update(
+            sender,
+            over: self,
+            workspaceId: dropContext.workspaceId,
+            paneId: dropContext.paneId,
+            isDockHosted: dropContext.isDockHosted
+        )
+        if edgeAnswer != .notEdgeDrop {
+            setActiveDropZone(nil)
+            transferDropRouter.feedback.clear()
+            // A refused band consumes the drag: no pane zone, no split.
+            return edgeAnswer == .accepted ? .move : []
         }
 
         guard let container = transferDropRouter.container(for: dropContext) else {
@@ -455,6 +477,7 @@ final class PaneDropTargetView: NSView {
 
     private func clearDragState(phase: String) {
         transferDropRouter.feedback.clear()
+        wholeEdgeDropRouter.clear()
         guard activeZone != nil else { return }
         setActiveDropZone(nil)
 #if DEBUG

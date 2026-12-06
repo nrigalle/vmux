@@ -1042,8 +1042,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }()
     internal lazy var mainWindowVisibilityController = MainWindowVisibilityController(
         dependencies: .init(
-            isActivationSuppressed: {
-                TerminalController.shouldSuppressSocketCommandActivation()
+            isActivationSuppressed: { [weak self] in
+                // A headless test run never shows, unhides or activates a main window.
+                if self?.isRunningHeadlessTests == true { return true }
+                return TerminalController.shouldSuppressSocketCommandActivation()
                     && !TerminalController.socketCommandAllowsInAppFocusMutations()
             },
             setActiveMainWindow: { [weak self] window in
@@ -1745,7 +1747,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         accentColorObserver.startObserving()
         BrowserSystemProxyWatcher.shared.startObserving()
         if isRunningUnderXCTest {
-            NSApp.setActivationPolicy(.regular)
+            // A headless test run may not be activated, so it never takes the person's focus,
+            // and its windows stay hidden, off the screen.
+            NSApp.setActivationPolicy(isRunningHeadlessTests ? .prohibited : .regular)
+            installHeadlessWindowsIfNeeded()
         } else {
             MenuBarOnlySettings.normalizeLegacyStoredPreference()
             syncActivationPolicy()
@@ -1928,10 +1933,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             StartupBreadcrumbLog.append("appDelegate.didFinish.posthog.complete")
         }
         startProductAnalytics()
-        // `DisableTelemetry` (MDM) also stops the remote feature-flag fetch: it
-        // carries the same anonymous install id, and flags then use their
-        // built-in defaults.
-        if !isRunningUnderXCTest, !ManagedDevicePolicy().isEnforced(.disableTelemetry) {
+        // The remote feature-flag fetch (a request to cmux.com at launch and every
+        // 30 minutes) runs only with telemetry on: the fork sends nothing when the
+        // person turned it off. `telemetryEnabled` already folds in `DisableTelemetry`
+        // (MDM). Off, flags use their built-in defaults and last stored values.
+        if !isRunningUnderXCTest, telemetryEnabled {
             CmuxFeatureFlags.shared.start()
         } else if !isRunningUnderXCTest {
             // Still load local overrides into the off-main snapshot that
@@ -2055,6 +2061,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     self.openNewMainWindow(nil)
                 }
                 self.moveUITestWindowToTargetDisplayIfNeeded()
+                // A headless test run never brings its windows forward.
+                guard !self.isRunningHeadlessTests else { return }
                 NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
                 // On headless CI runners, activate() silently fails (no GUI session).
                 // Force windows visible so the terminal surface starts rendering.
@@ -8627,6 +8635,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             // operation must never fall through and create a local workspace.
             return performNewCloudWorkspaceOnCurrentMachineAction(tabManager: manager, vmID: vmID)
         }
+        // Trace: New Workspace asks for a folder and a name instead of opening a terminal.
+        if let manager, manager.traceRequestAddWorkspace() { return true }
         return performNewWorkspaceCreationAction(
             initialSurface: .terminal,
             preferredTabManager: preferredTabManager,
@@ -8949,7 +8959,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             if let context = mainWindowContexts.values.first(where: { $0.windowId == windowId }) {
                 let initialWorkspace = context.tabManager.selectedWorkspace
                 switch initialSurface {
-                case .terminal:
+                case .terminal, .empty:
                     if runsConfiguredAction(context) {
                         _ = executeConfiguredNewWorkspaceActionIfAvailable(
                             in: context,
@@ -16532,6 +16542,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 }
                 return true
             }
+        }
+        // Whole-workspace columns and rows, then the configured split actions.
+        if handleWholeSplitShortcut(event: event) {
+            return true
         }
         // Configured split actions.
         if matchConfiguredShortcut(event: event, action: .splitRight) {

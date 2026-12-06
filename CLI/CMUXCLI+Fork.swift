@@ -242,6 +242,11 @@ extension CMUXCLI {
             )
         }
 
+        // A fork of a former team seat starts as an ordinary session.
+        if case .invocation(let cleaned) = Self.withoutTeamLeftovers(.invocation(invocation)) {
+            invocation = cleaned
+        }
+
         if record.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "codex",
            let parentSessionID = normalizedHookValue(record.checkpointID) {
             var forkEnvironment = invocation.environment

@@ -727,10 +727,14 @@ extract_claude_resume_session_id() {
             --resume|-r)
                 index=$((index + 1))
                 (( index < ${#args[@]} )) || return 1
+                # `claude --resume --dangerously-skip-permissions` opens the session picker:
+                # the next word is a flag, not an id (Vmux switch.log, 16 Nov 2026 14:17:33).
+                [[ "${args[$index]}" != -* ]] || return 1
                 printf '%s' "${args[$index]}"
                 return 0
                 ;;
             --resume=*)
+                [[ -n "${arg#--resume=}" ]] || return 1
                 printf '%s' "${arg#--resume=}"
                 return 0
                 ;;
@@ -1869,6 +1873,51 @@ if [[ -z "$cmux_claude_hook_cmux_bin" ]]; then
 fi
 export CMUX_CLAUDE_HOOK_CMUX_BIN="$cmux_claude_hook_cmux_bin"
 
+# Vmux account switch: a launch that has not chosen a Claude login asks the pool for the
+# account with the most useful tokens left (`cmux claude-account pick`: cached server
+# readings, stale ones probed with one haiku turn). It prints a slot folder, `default`, or
+# nothing (switch off, no slot folders, all out, an older CLI); nothing keeps today's login.
+# A launch that already chose one (a restore, a move) keeps it and is only counted. The
+# answer is checked before use, so any other output changes nothing.
+cmux_claude_select_account() {
+    local session="$1" choice root
+    [[ "$CMUX_CLAUDE_HOOK_CMUX_BIN" == /* && -x "$CMUX_CLAUDE_HOOK_CMUX_BIN" ]] || return 0
+    choice="$("$CMUX_CLAUDE_HOOK_CMUX_BIN" claude-account pick --session "$session" --claude "$REAL_CLAUDE" 2>/dev/null </dev/null | head -n 1)"
+    root="${VMUX_CLAUDE_ACCOUNTS_DIR:-$HOME/.vmux/claude-accounts}"
+    if [[ "$choice" == "default" ]]; then
+        unset CLAUDE_SECURESTORAGE_CONFIG_DIR
+        export VMUX_CLAUDE_ACCOUNT=default
+    elif [[ -n "$choice" && "$choice" == "$root"/* && -d "$choice" ]]; then
+        export CLAUDE_SECURESTORAGE_CONFIG_DIR="$choice"
+        export VMUX_CLAUDE_ACCOUNT="${choice##*/}"
+    fi
+}
+# The new session's id is made here, before the pick, so the pick can record it.
+cmux_claude_new_session_id=""
+if [[ "$SKIP_SESSION_ID" != true ]]; then
+    cmux_claude_new_session_id="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+fi
+cmux_claude_select_account "${cmux_claude_resume_sid:-$cmux_claude_new_session_id}"
+
+# Vmux teams (install A, item 6): a launch in the workspace of a started team names the team
+# in BRAIN_SESSION_LABELS, so the brain knows the session's context. `cmux team label` prints
+# the merged value (existing labels kept) or nothing; it runs only when a team file exists, so
+# other launches pay nothing. Moves and resumes run this wrapper again, so they keep it.
+cmux_claude_team_label() {
+    local root="${VMUX_TEAMS_DIR:-$HOME/.vmux/teams}" label file
+    [[ -n "${CMUX_WORKSPACE_ID:-}" && -d "$root" ]] || return 0
+    [[ "$CMUX_CLAUDE_HOOK_CMUX_BIN" == /* && -x "$CMUX_CLAUDE_HOOK_CMUX_BIN" ]] || return 0
+    for file in "$root"/*.json; do
+        [[ -e "$file" ]] || return 0
+        break
+    done
+    label="$("$CMUX_CLAUDE_HOOK_CMUX_BIN" team label 2>/dev/null </dev/null | head -n 1)"
+    # Only plain comma-separated names reach the environment.
+    [[ -n "$label" && "$label" =~ ^[A-Za-z0-9][A-Za-z0-9\ _.,-]*$ && ${#label} -le 520 ]] || return 0
+    export BRAIN_SESSION_LABELS="$label"
+}
+cmux_claude_team_label
+
 # Prints the routed launcher's private `--settings` file when the argv carries
 # one that still exists.
 claude_launch_subrouter_private_settings_path() {
@@ -2450,7 +2499,7 @@ if [[ "$SKIP_SESSION_ID" == true ]]; then
         cmux_claude_wrapper_exec_resolved_claude "$REAL_CLAUDE" "$@"
     fi
 else
-    SESSION_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+    SESSION_ID="${cmux_claude_new_session_id:-$(uuidgen | tr '[:upper:]' '[:lower:]')}"
     if [[ -n "$CMUX_SETTINGS_PATH" ]]; then
         cmux_claude_wrapper_exec_resolved_claude "$REAL_CLAUDE" --session-id "$SESSION_ID" --settings "$CMUX_SETTINGS_PATH" "$@"
     else

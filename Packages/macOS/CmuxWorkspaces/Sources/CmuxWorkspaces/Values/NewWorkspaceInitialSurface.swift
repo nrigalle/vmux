@@ -11,4 +11,6 @@ public enum NewWorkspaceInitialSurface: Sendable {
     case browser
     /// A transient Cloud VM loading surface. It is swapped for a terminal once attach is ready.
     case cloudVMLoading
+    /// No surface: the workspace shows its empty state until something is opened in it.
+    case empty
 }

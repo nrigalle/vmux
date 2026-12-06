@@ -16,7 +16,7 @@ extension KeyboardShortcutSettings {
             managedBySettingsFile: managedBySettingsFile
         )
 
-        if action == .reopenClosedBrowserPanel || action == .jumpToLastPrompt,
+        if [.reopenClosedBrowserPanel, .jumpToLastPrompt, .newColumn, .newRow].contains(action),
            resolvedShortcut == action.defaultShortcut,
            configuredShortcut != resolvedShortcut {
             return defaultShortcutResolvingLegacyConflicts(

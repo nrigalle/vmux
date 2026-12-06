@@ -27,9 +27,12 @@ struct AgentHookDeliveryEvent: Sendable {
         "session-end",
     ]
 
+    /// Mirrors `CMUXCLI.queuedAgentHookDataEnvironmentKeys`: an unknown key
+    /// rejects the whole event, so both lists must change together.
     private static let allowedHookDataEnvironmentKeys: Set<String> = Set([
         "PWD",
         "CMUX_AGENT_HOOK_STATE_DIR", "CMUX_AGENT_HOOK_SUPPRESS_VISIBLE_MUTATIONS",
+        AgentHookDeliveryEnvironment.deadLetterPathKey,
         AgentHookDeliveryPolicy.routeSnapshotEnvironmentKey,
         "CMUX_AGENT_LAUNCH_ARGV_B64", "CMUX_AGENT_LAUNCH_CWD",
         "CMUX_AGENT_LAUNCH_EXECUTABLE", "CMUX_AGENT_LAUNCH_KIND",

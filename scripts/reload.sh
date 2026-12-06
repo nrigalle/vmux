@@ -1380,7 +1380,10 @@ fi
 # A tagged launch is a dogfood surface, so it must have an explicit identity
 # before the app is started.  Keeping this gate here covers agents that call
 # reload.sh directly instead of the higher-level dev-setup wrapper.
-if [[ "$LAUNCH" -eq 1 && -n "$TAG" && -z "$AUTH_PROFILE" ]]; then
+# CMUX_DEV_BACKEND_MODE=local is for checkouts without the shared dev backend
+# or its credentials: launch signed out unless --auth-profile asks for one.
+if [[ "$LAUNCH" -eq 1 && -n "$TAG" && -z "$AUTH_PROFILE" \
+      && "${CMUX_DEV_BACKEND_MODE:-remote}" != "local" ]]; then
   AUTH_PROFILE="personal"
   if [[ -z "$AUTH_CREDENTIALS_FILE" ]]; then
     for candidate in "${HOME:-}/.secrets/cmuxterm-dev.env" "${HOME:-}/.secrets/cmux.env"; do
@@ -1442,6 +1445,30 @@ if [[ -n "$TAG" ]]; then
   if [[ "$BUILD_ONLY" -ne 1 ]]; then
     cleanup_stale_cli_pointer_target || true
     cleanup_stale_tag_state "$TAG_SLUG" || true
+  fi
+fi
+
+# Opt-in state isolation for a tagged app run beside an installed Vmux.
+# Without it the tagged app shares the trace caches, hook stores and resume
+# approvals that Vmux's agents use. CMUX_RELOAD_STATE_DIR (absolute)
+# moves all of them under one directory. The values go into both Info.plist and
+# the launchd job, so a later Finder/Dock open stays isolated too.
+RELOAD_STATE_ENV=()
+if [[ -n "${CMUX_RELOAD_STATE_DIR:-}" ]]; then
+  RELOAD_STATE_DIR="${CMUX_RELOAD_STATE_DIR%/}"
+  if [[ "$RELOAD_STATE_DIR" != /?* ]]; then
+    echo "error: CMUX_RELOAD_STATE_DIR must be an absolute directory, got '$CMUX_RELOAD_STATE_DIR'" >&2
+    exit 1
+  fi
+  RELOAD_STATE_ENV=(
+    CMUX_TRACE_STORAGE_DIR="$RELOAD_STATE_DIR/trace"
+    CLAUDE_TRACE_DATA_DIR="$RELOAD_STATE_DIR/names"
+    CMUX_AGENT_HOOK_STATE_DIR="$RELOAD_STATE_DIR/hooks"
+    CMUX_AGENT_JOURNAL_DEAD_LETTER_PATH="$RELOAD_STATE_DIR/journal/dead.jsonl"
+    CMUX_SURFACE_RESUME_APPROVAL_STORE_PATH="$RELOAD_STATE_DIR/restore/approvals.json"
+  )
+  if [[ "$BUILD_ONLY" -ne 1 ]]; then
+    (umask 077 && mkdir -p "$RELOAD_STATE_DIR"/{trace,names,hooks,journal,restore})
   fi
 fi
 
@@ -2052,6 +2079,12 @@ if [[ -n "$TAG" && "$APP_NAME" != "$SEARCH_APP_NAME" ]]; then
         set_plist_env "$INFO_PLIST" CMUX_DEV_AUTH_PROFILE "$AUTH_PROFILE"
         set_plist_env "$INFO_PLIST" CMUX_DEV_AUTH_REPLACE_SESSION "1"
       fi
+      # Guarded: Bash 3.2 treats an empty "${array[@]}" as unbound under set -u.
+      if [[ "${#RELOAD_STATE_ENV[@]}" -gt 0 ]]; then
+        for RELOAD_STATE_PAIR in "${RELOAD_STATE_ENV[@]}"; do
+          set_plist_env "$INFO_PLIST" "${RELOAD_STATE_PAIR%%=*}" "${RELOAD_STATE_PAIR#*=}"
+        done
+      fi
       if [[ "$BUILD_ONLY" -ne 1 && -S "$CMUXD_SOCKET" ]]; then
         for PID in $(lsof -t "$CMUXD_SOCKET" 2>/dev/null); do
           kill "$PID" 2>/dev/null || true
@@ -2324,6 +2357,9 @@ if [[ "$LAUNCH" -eq 1 ]]; then
       CMUX_DEV_AUTH_PROFILE="$AUTH_PROFILE"
       CMUX_DEV_AUTH_REPLACE_SESSION=1
     )
+  fi
+  if [[ "${#RELOAD_STATE_ENV[@]}" -gt 0 ]]; then
+    TAG_LAUNCH_ENV+=("${RELOAD_STATE_ENV[@]}")
   fi
 
   LAUNCH_CMD=()

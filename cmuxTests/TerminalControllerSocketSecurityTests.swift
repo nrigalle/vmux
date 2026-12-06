@@ -868,7 +868,7 @@ final class TerminalControllerSocketSecurityTests {
         // arrive if the connection thread serves `ping` without a
         // DispatchQueue.main.sync hop. A main-lane `ping` would deadlock here
         // (main waits on the reply, the reply waits on main).
-        let responses = try sendCommands(["ping"], to: socketPath)
+        let responses = try sendCommands(["ping"], to: socketPath, timeoutSeconds: 2)
         XCTAssertEqual(responses, ["PONG"])
 
         // A main-lane v1 command still round-trips through the main hop. It
@@ -877,6 +877,18 @@ final class TerminalControllerSocketSecurityTests {
         let mainLane = try await sendV1CommandsAsync(["current_workspace"], to: socketPath)
         XCTAssertEqual(mainLane.count, 1)
         XCTAssertFalse(mainLane[0].isEmpty)
+    }
+
+    /// A v2 worker request must answer while main blocks on its socket read.
+    @Test func testV2PingRunsOnWorkerLaneWithMainBlocked() throws {
+        let socketPath = makeSocketPath("v2-ping-main-blocked")
+        let manager = TabManager()
+        TerminalController.shared.start(tabManager: manager, socketPath: socketPath, accessMode: .allowAll)
+        try waitForSocket(at: socketPath)
+        let line = try makeV2RequestLine(method: "system.ping", params: [:])
+        let responses = try sendCommands([line], to: socketPath, timeoutSeconds: 2)
+        let envelope = try decodeV2Envelope(XCTUnwrap(responses.first))
+        XCTAssertEqual(envelope["ok"] as? Bool, true)
     }
 
     @Test func testSurfaceReadTextIsServicedOnTheWorkerLane() async throws {
@@ -2124,12 +2136,20 @@ final class TerminalControllerSocketSecurityTests {
         return UInt16(fileInfo.st_mode & 0o777)
     }
 
-    private func sendCommands(_ commands: [String], to socketPath: String) throws -> [String] {
+    /// Bounds blocking reads when main must remain unavailable to the worker.
+    private func sendCommands(_ commands: [String], to socketPath: String, timeoutSeconds: Int? = nil) throws -> [String] {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw posixError("socket(AF_UNIX)")
         }
         defer { Darwin.close(fd) }
+
+        if let timeoutSeconds {
+            var timeout = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
+            guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+                throw posixError("setsockopt(SO_RCVTIMEO)")
+            }
+        }
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)

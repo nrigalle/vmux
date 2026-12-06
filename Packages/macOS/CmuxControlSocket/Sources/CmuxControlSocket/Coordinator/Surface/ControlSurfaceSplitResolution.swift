@@ -32,6 +32,9 @@ public enum ControlSurfaceSplitResolution: Sendable, Equatable {
     /// The split was refused because a resulting pane would fall below the
     /// minimum pane size (`no_space` / "No space for new pane").
     case noSpace
+    /// A whole-workspace split was asked of a workspace without a local split
+    /// tree (canvas layout, remote tmux mirror, Cloud pane): nothing changed.
+    case wholeSplitUnsupported
     /// The request carried options the routed remote tmux `split-window`
     /// cannot honor; rejected BEFORE the remote session was mutated (an error
     /// after the mutation invites retries that duplicate remote panes).
