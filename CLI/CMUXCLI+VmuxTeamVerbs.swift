@@ -117,7 +117,7 @@ extension CMUXCLI {
         let idleGate = files.config.idleGate || env["CMUX_TEAM_IDLE_GATE"] == "1"
         let teamBinPath = FileManager.default.fileExists(atPath: teamBin) ? teamBin : nil
         let command = agent == "agy"
-            ? VmuxTeamLaunch.agyStartCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, agyPath: Self.vmuxTeamAgyPath(files: files), teamBin: teamBinPath)
+            ? VmuxTeamLaunch.agyStartCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, agyPath: Self.vmuxTeamAgyPath(files: files), teamBin: teamBinPath, workdir: workdir)
             : VmuxTeamLaunch.startCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, account: account, teamBin: teamBinPath, idleGate: idleGate, workdir: workdir)
         let launchedAt = Date().timeIntervalSince1970
         _ = try client.sendV2(method: "surface.respawn", params: ["workspace_id": workspace, "surface_id": surface, "command": command, "focus": false])

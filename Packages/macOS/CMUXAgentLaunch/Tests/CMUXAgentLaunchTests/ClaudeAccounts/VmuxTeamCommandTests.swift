@@ -512,7 +512,8 @@ struct VmuxTeamCommandTests {
 
     /// Runs an agy seat's start command in `/bin/sh` with a fake agy shim that prints its argv and
     /// the seat's variables; returns the exit status and what it printed.
-    static func runAgyStart(shim: Bool) throws -> (status: Int32, output: String) {
+    /// With `workdir`, the seat works in the team folder's `work` subfolder (`--cwd`).
+    static func runAgyStart(shim: Bool, workdir: Bool = false) throws -> (status: Int32, output: String) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("team-agy-launch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -521,7 +522,10 @@ struct VmuxTeamCommandTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
         let folder = dir.resolvingSymlinksInPath().path
         let prompt = VmuxTeamLaunch.prompt(seat: "AGY-1", brief: folder + "/briefs/AGY-1.md", rules: nil, mailbox: folder + "/seats/AGY-1/MAILBOX.md")
-        let command = VmuxTeamLaunch.agyStartCommand(folder: folder, seat: "AGY-1", model: "gemini-4-neon-low", prompt: prompt, agyPath: "/opt/homebrew/bin/agy", teamBin: nil)
+        let work = workdir ? folder + "/work" : nil
+        if let work { try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true) }
+        let command = VmuxTeamLaunch.agyStartCommand(folder: folder, seat: "AGY-1", model: "gemini-4-neon-low", prompt: prompt, agyPath: "/opt/homebrew/bin/agy",
+                                                     teamBin: nil, workdir: work)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", command]
@@ -547,6 +551,15 @@ struct VmuxTeamCommandTests {
                                                        "arg=--settings", "arg={\"trustedWorkspaces\":[\"<team>\"]}", "arg=-i"])
         #expect(lines.last?.hasPrefix("arg=You are the seat AGY-1 of the team. Read ") == true)
         #expect(lines.count == 8)
+    }
+
+    @Test("An agy seat with a work folder (--cwd, or a store team's default) runs there and trusts it and the team folder")
+    func agyLaunchInWorkFolder() throws {
+        let run = try Self.runAgyStart(shim: true, workdir: true)
+        #expect(run.status == 0, "\(run.output)")
+        let lines = run.output.split(separator: "\n").map(String.init)
+        #expect(lines.first?.hasSuffix("<team>/work seat=AGY-1 real=/opt/homebrew/bin/agy account=none") == true, "\(run.output)")
+        #expect(lines.dropFirst(5).first == "arg={\"trustedWorkspaces\":[\"<team>/work\",\"<team>\"]}")
     }
 
     @Test("Counter-example: a pane without the agy shim does not start agy at all")

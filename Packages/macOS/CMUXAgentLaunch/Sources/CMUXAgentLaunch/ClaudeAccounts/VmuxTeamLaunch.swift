@@ -59,25 +59,31 @@ public enum VmuxTeamLaunch {
     /// status hooks and records the launch) and with no Claude account. `agyPath`, when given, is
     /// the real agy, passed to the wrapper as `CMUX_CUSTOM_ANTIGRAVITY_PATH`. The team folder is
     /// trusted for this session only (`--settings`, never saved), so agy's trust dialog does not
-    /// stop the launch; the brief is the first prompt (`-i`, agy stays interactive).
-    public static func agyInnerCommand(folder: String, seat: String, model: String, prompt: String, agyPath: String?, teamBin: String?) -> String {
+    /// stop the launch; the brief is the first prompt (`-i`, agy stays interactive). `workdir`,
+    /// as for a Claude seat (`--cwd`, or a store team's default), is where agy runs; it is
+    /// trusted too, since agy asks about the folder it runs in.
+    public static func agyInnerCommand(folder: String, seat: String, model: String, prompt: String, agyPath: String?, teamBin: String?, workdir: String? = nil) -> String {
         let quote = ClaudeAccountStore.shellQuote
-        var text = "cd \(quote(folder)) || exit 1; "
+        var text = "cd \(quote(workdir ?? folder)) || exit 1; "
         text += "export TEAM_SEAT=\(quote(seat)) VMUX_TEAM_FOLDER=\(quote(folder)); "
         if let agyPath { text += "export CMUX_CUSTOM_ANTIGRAVITY_PATH=\(quote(agyPath)); " }
         if let teamBin { text += "export PATH=\(quote(teamBin))\":$PATH\"; " }
         text += #"exec "${CMUX_AGY_WRAPPER_SHIM:?no agy wrapper shim in this pane}" --model "#
-        return text + quote(model) + " --dangerously-skip-permissions --settings " + quote(agyTrust(folder: folder)) + " -i " + quote(prompt)
+        let trust = agyTrust(folders: [workdir ?? folder, folder])
+        return text + quote(model) + " --dangerously-skip-permissions --settings " + quote(trust) + " -i " + quote(prompt)
     }
 
-    /// The full `surface.respawn` command of an agy seat (see ``agyInnerCommand(folder:seat:model:prompt:agyPath:teamBin:)``).
-    public static func agyStartCommand(folder: String, seat: String, model: String, prompt: String, agyPath: String?, teamBin: String?) -> String {
-        launch(agyInnerCommand(folder: folder, seat: seat, model: model, prompt: prompt, agyPath: agyPath, teamBin: teamBin))
+    /// The full `surface.respawn` command of an agy seat (see ``agyInnerCommand(folder:seat:model:prompt:agyPath:teamBin:workdir:)``).
+    public static func agyStartCommand(folder: String, seat: String, model: String, prompt: String, agyPath: String?, teamBin: String?, workdir: String? = nil) -> String {
+        launch(agyInnerCommand(folder: folder, seat: seat, model: model, prompt: prompt, agyPath: agyPath, teamBin: teamBin, workdir: workdir))
     }
 
-    /// agy's session-only settings that trust the team folder: `{"trustedWorkspaces":["<folder>"]}`.
-    static func agyTrust(folder: String) -> String {
-        let data = (try? JSONSerialization.data(withJSONObject: ["trustedWorkspaces": [folder]], options: [.withoutEscapingSlashes])) ?? Data()
+    /// agy's session-only settings that trust the given folders, each once in order:
+    /// `{"trustedWorkspaces":["<workdir>","<team folder>"]}`, one entry when they are the same.
+    static func agyTrust(folders: [String]) -> String {
+        var unique: [String] = []
+        for folder in folders where !unique.contains(folder) { unique.append(folder) }
+        let data = (try? JSONSerialization.data(withJSONObject: ["trustedWorkspaces": unique], options: [.withoutEscapingSlashes])) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
 
