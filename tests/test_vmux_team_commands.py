@@ -101,8 +101,12 @@ class TeamCommandsTest(unittest.TestCase):
             "seats/O",
         ):
             (self.team / folder).mkdir(parents=True)
-        self.config = self.team / "team.toml"
-        _ = self.config.write_text(TEAM_TOML, encoding="utf-8")
+        # The team file lives outside the team folder: a --folder run then has none.
+        self.config = self.tmp / "team.toml"
+        folder = f'[team]\nfolder = "{self.team}"\n'
+        _ = self.config.write_text(
+            TEAM_TOML.replace("[team]\n", folder), encoding="utf-8"
+        )
         self.answers = {}
         self.server = FakeAppServer(str(self.tmp / "app.sock"), self.answers)
         self.thread = threading.Thread(target=self.server.serve_forever)
@@ -119,7 +123,7 @@ class TeamCommandsTest(unittest.TestCase):
         _ = subprocess.run(["/bin/rm", "-rf", str(self.tmp)], check=False)
 
     def cli(
-        self, *words: str, seat: str = "A", config: bool = True
+        self, *words: str, seat: str = "A", config: bool = True, cwd: Path | None = None
     ) -> subprocess.CompletedProcess[str]:
         """Run the CLI on the fake socket, with the team file or none, empty stores."""
         keep = ("PATH", "HOME", "TMPDIR", "USER", "LANG")
@@ -138,11 +142,16 @@ class TeamCommandsTest(unittest.TestCase):
         return subprocess.run(
             [*command, "team", words[0], *team, *words[1:]],
             env=environment,
+            cwd=cwd,
             capture_output=True,
             text=True,
             timeout=30,
             check=False,
         )
+
+    def requests(self) -> list[tuple[str, dict[str, object]]]:
+        """List the requests the CLI sent the fake app, in order."""
+        return list(self.server.requests) if self.server else []
 
     def methods(self) -> list[str]:
         """List the methods the CLI asked the fake app, in order."""
@@ -185,7 +194,8 @@ class TeamCommandsTest(unittest.TestCase):
         self.spec()
         mailbox = self.team / "seats" / "A" / "MAILBOX.md"
         assert "LEDGER unit u1 is opened for you by LEAD-X" in mailbox.read_text()
-        staged = self.cli("ledger", "u1", "staged", "abc1234", "team.toml", "done")
+        proof = "seats/A/MAILBOX.md"
+        staged = self.cli("ledger", "u1", "staged", "abc1234", proof, "done")
         assert staged.returncode == 0, staged.stderr
         assert "told: B" in staged.stdout
         rows = [row.split("\t") for row in self.ledger().splitlines()]
@@ -314,10 +324,35 @@ class TeamCommandsTest(unittest.TestCase):
         assert dropped.returncode == 0, dropped.stderr
         closed = self.cli("close", "A")
         assert closed.returncode == 0, closed.stderr
-        assert self.methods().count("surface.close") == 1
+        closes = [sent for method, sent in self.requests() if method == "surface.close"]
+        assert len(closes) == 1
+        assert closes[0]["force"] is True
         registry = (self.team / "state" / "seats.tsv").read_text()
         assert registry.splitlines()[-1].split("\t")[2] == "close"
         assert self.cli("close", "A").returncode == 2
+
+    def test_folder_option_ignores_the_current_folders_team_file(self):
+        """With --folder, a team.toml in the current folder is not read."""
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        _ = (elsewhere / "team.toml").write_text(TEAM_TOML, encoding="utf-8")
+        note = "builder=A checkers=- x"
+        opened = self.cli(
+            "ledger",
+            "u9",
+            "spec",
+            "-",
+            "-",
+            note,
+            seat="O",
+            config=False,
+            cwd=elsewhere,
+        )
+        assert opened.returncode == 0, opened.stderr
+        staged = self.cli(
+            "ledger", "u9", "staged", "abc1234", config=False, cwd=elsewhere
+        )
+        assert "told: O" in staged.stdout, staged.stdout + staged.stderr
 
     def test_ls_gives_one_record_per_seat_with_nulls(self):
         """`ls --json`: state, since, classifiedBy, parent, unit; null when unknown."""

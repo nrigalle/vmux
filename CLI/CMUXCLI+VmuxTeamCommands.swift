@@ -82,7 +82,7 @@ extension CMUXCLI {
     }
 
     /// Finds the team file: `--config`, `$VMUX_TEAM_CONFIG`, the started team of this workspace,
-    /// then `./team.toml`; with none, the team runs on defaults in `--folder` or the current
+    /// then `team.toml` in `--folder` (else in the current folder); with none, the team runs on defaults in `--folder` or the current
     /// folder (no lead, models from `--model`). Throws when a named file cannot be read.
     func vmuxTeamFiles(_ args: [String]) throws -> VmuxTeamFiles {
         let cwd = FileManager.default.currentDirectoryPath
@@ -96,7 +96,9 @@ extension CMUXCLI {
         if path == nil, let workspace = env["CMUX_WORKSPACE_ID"], let team = VmuxTeamStore.standard().team(workspaceID: workspace) {
             path = team.configPath
         }
-        if path == nil, FileManager.default.isReadableFile(atPath: "team.toml") { path = "team.toml" }
+        // An explicit team folder brings its own team file, never the current folder's.
+        let local = (folderOption ?? cwd) + "/team.toml"
+        if path == nil, FileManager.default.isReadableFile(atPath: local) { path = local }
         let seatFolder = env["VMUX_TEAM_FOLDER"].flatMap { $0.isEmpty ? nil : absolute($0) }
         guard let given = path else {
             return VmuxTeamFiles(config: VmuxTeamConfig(values: [:]), configPath: "", folder: folderOption ?? seatFolder ?? cwd)

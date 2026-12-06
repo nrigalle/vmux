@@ -477,7 +477,8 @@ extension CMUXCLI {
         let (lines, ledger) = try Self.vmuxTeamLedger(files)
         if let flaw = VmuxTeamSeats.closeRefusal(seat: seat, lines: lines, ledger: ledger, handover: facts) { Self.vmuxTeamRefuse(flaw) }
         let (workspace, surface) = Self.vmuxTeamTarget(entry)
-        _ = try client.sendV2(method: "surface.close", params: ["workspace_id": workspace, "surface_id": surface])
+        // The guard above is the confirmation: the seat's agent still runs, so the app asks for force.
+        _ = try client.sendV2(method: "surface.close", params: ["workspace_id": workspace, "surface_id": surface, "force": true])
         Self.vmuxTeamAppend(entry.row(event: "close", when: VmuxTeamSeats.stamp()), to: files.registry)
         print("CLOSED \(seat) (\(entry.surfaceRef))")
     }
