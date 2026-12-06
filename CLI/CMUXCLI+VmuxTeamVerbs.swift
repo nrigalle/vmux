@@ -167,8 +167,7 @@ extension CMUXCLI {
     /// Memory as the team scripts' `mem_gate.sh` reads it: `memory_pressure`'s free percentage
     /// now and, when the team keeps `state/mem-trend.tsv`, each of its last readings.
     static func vmuxTeamOpenGate(files: VmuxTeamFiles) -> String? {
-        var disk = statfs()
-        let freeGiB = statfs(files.folder, &disk) == 0 ? Double(disk.f_bavail) * Double(disk.f_bsize) / 1_073_741_824 : nil
+        let freeGiB = VmuxTeamLaunch.freeDiskGiB(at: files.folder)
         let trendPath = files.state + "/mem-trend.tsv"
         var trend: [Int]? = []
         if FileManager.default.fileExists(atPath: trendPath) {

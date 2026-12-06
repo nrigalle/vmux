@@ -49,6 +49,19 @@ public enum VmuxTeamLaunch {
     /// The owner's floor of free disk for any new seat or build, GiB (6 Dec 2026).
     public static let minimumFreeDiskGiB: Double = 15
 
+    /// The free disk where `path` lives, GiB, read on its nearest existing folder: a new store
+    /// team's folder does not exist before its first write, and `statfs` on it fails (live check
+    /// of unit 1: every first open was refused). Nil when no reading can be made. O(path depth).
+    public static func freeDiskGiB(at path: String) -> Double? {
+        var probe = (path as NSString).standardizingPath
+        while !probe.isEmpty, probe != "/", !FileManager.default.fileExists(atPath: probe) {
+            probe = (probe as NSString).deletingLastPathComponent
+        }
+        var disk = statfs()
+        guard statfs(probe.isEmpty ? "/" : probe, &disk) == 0 else { return nil }
+        return Double(disk.f_bavail) * Double(disk.f_bsize) / 1_073_741_824
+    }
+
     /// Why a new seat may not open now, or nil when it may: free disk at or above `diskFloorGiB`,
     /// and free memory above `memoryFloor` percent both now (`liveFree`) and on each of the
     /// last `trend` readings (the team's minute log, when it keeps one: `[]` means none kept).

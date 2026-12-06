@@ -337,6 +337,17 @@ struct VmuxTeamStoreTests {
         #expect(VmuxTeamFolder.teamID(stableSurfaceID: "") == nil)
     }
 
+    @Test("The disk floor reads a new team's folder before it exists (live check: every first open was refused)")
+    func freeDiskOfAFolderNotMadeYet() throws {
+        let root = try Self.scratchRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let unborn = VmuxTeamFolder.store(root: root + "/teams", teamID: "ABCD-0001").folder
+        #expect(!FileManager.default.fileExists(atPath: unborn))
+        let free = try #require(VmuxTeamLaunch.freeDiskGiB(at: unborn), "no reading for \(unborn)")
+        let here = try #require(VmuxTeamLaunch.freeDiskGiB(at: root))
+        #expect(abs(free - here) < 1, "the reading is the disk the folder will live on")
+    }
+
     @Test("Seats keep kind, parent and unit; a 12-column row of round 2 still reads")
     func seatColumns() {
         var seat = VmuxTeamSeat(seat: "X", workspaceID: "W", surfaceID: "P", surfaceRef: "surface:1", stableSurfaceID: "S", role: "-", model: "opus", account: "a1", session: "s", openedAt: "2026-12-06T12:00:00Z")
