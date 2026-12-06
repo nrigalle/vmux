@@ -44,6 +44,34 @@ def resolve_cmux_cli() -> str:
     raise RuntimeError("Unable to find cmux CLI binary. Set CMUX_CLI_BIN.")
 
 
+def inject_settings(cli: str, seat: str) -> str:
+    """Print the CLI's settings document, with TEAM_SEAT set when `seat` is given."""
+    env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
+    env |= {"CMUX_CLI_SENTRY_DISABLED": "1"} | ({"TEAM_SEAT": seat} if seat else {})
+    command = [cli, "hooks", "claude", "inject-settings"]
+    done = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    return done.stdout
+
+
+def team_seat_failures(cli: str) -> list[str]:
+    """Check a team seat's document: built by the CLI, standard for the wrapper, gated.
+
+    With TEAM_SEAT naming a seat the CLI adds the idle gate to Stop, and the wrapper
+    takes that exact document on its fast path; without TEAM_SEAT the gate is absent.
+    """
+    plain, seat = inject_settings(cli, ""), inject_settings(cli, "TEAM-CMD")
+    failures: list[str] = []
+    if "team idle-gate" in plain or "team idle-gate" not in seat:
+        failures.append("the idle gate must be in a team seat's document only")
+    outcome = run_generated_settings_case(seat, {"TEAM_SEAT": "TEAM-CMD"})
+    code, _argv, stderr, settings_text, validations = outcome
+    if code != 0 or settings_text != seat.rstrip("\n"):
+        failures.append(f"team seat: wrapper exit {code}, document changed: {stderr}")
+    if validations != 0:
+        failures.append("team seat: the CLI's document took the Node path")
+    return failures
+
+
 def main() -> int:
     if ensure_node_on_path() is None:
         print("SKIP: node runtime not found; wrapper fakes exec node")
@@ -68,7 +96,7 @@ def main() -> int:
         return 1
 
     code, _argv, stderr, settings_text, validations = run_generated_settings_case(generated.stdout)
-    failures = []
+    failures: list[str] = []
     if code != 0:
         failures.append(f"wrapper exited {code}: {stderr}")
     if settings_text != generated.stdout.rstrip("\n"):
@@ -81,6 +109,7 @@ def main() -> int:
             "to match CLI/CMUXCLI+ClaudeHookSettings.swift"
         )
 
+    failures.extend(team_seat_failures(cli))
     if failures:
         print("FAIL: generated settings fast path")
         for failure in failures:

@@ -142,7 +142,8 @@ def spool_producer_command(agent: str, subcommand: str, fallback: str) -> str:
     )
 
 
-def generated_claude_hook_settings() -> str:
+def generated_claude_hook_settings(*, team_seat: bool = False) -> str:
+    """Build the CLI's inject-settings document; a team seat's has the idle gate."""
     direct_cli = '"${CMUX_CLAUDE_HOOK_CMUX_BIN:-cmux}"'
 
     def direct(
@@ -196,6 +197,8 @@ def generated_claude_hook_settings() -> str:
         "PostToolUse": [queued("push-notification", matcher="PushNotification")],
         "PermissionRequest": [direct(f"{direct_cli} hooks feed --source claude", 125)],
     }
+    if team_seat:
+        hooks["Stop"].insert(0, direct(f"{direct_cli} team idle-gate", 5))
     return json.dumps(
         {"preferredNotifChannel": "notifications_disabled", "hooks": hooks},
         separators=(",", ":"),
@@ -1022,7 +1025,7 @@ def test_semantically_empty_generated_settings_keep_decision_hook_fallback(
         )
 
 
-def node_validation_probe(log_path: Path):
+def node_validation_probe(log_path: Path, extra_env: dict[str, str] | None = None):
     """Prepend a `node` shim that records each generated-settings validation.
 
     The wrapper validates generated settings with `node -e <script>`; the
@@ -1031,6 +1034,7 @@ def node_validation_probe(log_path: Path):
     real_node = shutil.which("node")
 
     def setup(tmp: Path, env: dict) -> None:
+        env.update(extra_env or {})
         sandbox_home = tmp / "home"
         sandbox_home.mkdir()
         env["HOME"] = str(sandbox_home)
@@ -1050,14 +1054,19 @@ exec {json.dumps(real_node)} "$@"
     return setup
 
 
-def run_generated_settings_case(generated: str) -> tuple[int, list[str], str, str, int]:
+def run_generated_settings_case(
+    generated: str, extra_env: dict[str, str] | None = None
+) -> tuple[int, list[str], str, str, int]:
+    """Run the wrapper on a document: exit, argv, stderr, text, validations."""
+    extra = extra_env or {}
     with tempfile.TemporaryDirectory(prefix="cmux-claude-validation-log-") as log_dir:
         log_path = Path(log_dir) / "node-validations.log"
         code, real_argv, _cmux_log, stderr, *_ = run_wrapper(
             socket_state="live",
             argv=["hello"],
             generated_hook_settings=generated,
-            setup_sandbox=node_validation_probe(log_path),
+            # TEAM_SEAT changes the standard document: never inherit the caller's.
+            setup_sandbox=node_validation_probe(log_path, {"TEAM_SEAT": ""} | extra),
         )
         validations = len(read_lines(log_path))
     settings_text = ""
@@ -1085,6 +1094,27 @@ def test_standard_generated_settings_skip_node_validation(failures: list[str]) -
         f"standard settings: the exact bundled CLI document should skip Node validation, ran {validations}",
         failures,
     )
+
+
+def test_team_seat_generated_settings_skip_node_validation(failures: list[str]) -> None:
+    """A team seat's document is standard only while TEAM_SEAT names a seat."""
+    team = generated_claude_hook_settings(team_seat=True)
+    for seat, expected in (("TEAM-CMD", 0), ("", 1), ("team-cmd", 1), ("ÉQUIPE", 1)):
+        code, _argv, stderr, text, validations = run_generated_settings_case(
+            team, extra_env={"TEAM_SEAT": seat}
+        )
+        expect(code == 0, f"team seat {seat!r}: exit {code}: {stderr}", failures)
+        expect(text == team, f"team seat {seat!r}: document changed", failures)
+        expect(
+            validations == expected,
+            f"team seat {seat!r}: {validations} Node checks, expected {expected}",
+            failures,
+        )
+    plain = generated_claude_hook_settings()
+    _code, _argv, _stderr, _text, validations = run_generated_settings_case(
+        plain, extra_env={"TEAM_SEAT": "TEAM-CMD"}
+    )
+    expect(validations == 1, "a seat's wrapper took the plain document", failures)
 
 
 def test_nonstandard_generated_settings_still_validated_by_node(failures: list[str]) -> None:
@@ -3942,6 +3972,7 @@ def main() -> int:
     test_live_socket_injects_supported_hooks_without_unlocking_bypass(failures)
     test_semantically_empty_generated_settings_keep_decision_hook_fallback(failures)
     test_standard_generated_settings_skip_node_validation(failures)
+    test_team_seat_generated_settings_skip_node_validation(failures)
     test_nonstandard_generated_settings_still_validated_by_node(failures)
     test_speculative_hook_settings_are_discarded_on_passthrough(failures)
     test_managed_defaults_domain_matches_per_key_reads(failures)
