@@ -7226,6 +7226,9 @@ struct CMUXCLI {
                 throw CLIError(message: authUsage)
             }
 
+        case "helper":
+            try runHelperCommand(commandArgs: commandArgs, client: client, jsonOutput: jsonOutput)
+
         case "agent":
             // `agent message`, `inbox` and `messages` are local agent messaging;
             // hibernate and wake act on local agents; everything else stays an
@@ -10274,6 +10277,9 @@ struct CMUXCLI {
         command: String,
         commandArgs: [String]
     ) -> Bool {
+        // A helper wrapper holds no socket while its command runs; it sends
+        // the exit code through a fresh CLI process when the command ends.
+        if command == "helper" { return commandArgs.first?.lowercased() == "run" }
         guard command == "vm" || command == "cloud",
               let subcommand = commandArgs.first?.lowercased() else { return false }
         return ["dev", "layout", "env"].contains(subcommand)
@@ -21246,6 +21252,8 @@ struct CMUXCLI {
             defaultValue: "Run this as the new terminal's initial command"
         )
         switch command {
+        case "helper":
+            return Self.helperUsage
         case "agent":
             return Self.vmAgentUsage.replacingOccurrences(of: "cmux vm agent", with: "cmux agent") + """
 

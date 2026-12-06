@@ -144,6 +144,7 @@ struct CmuxCommand: AsyncParsableCommand {
             AgentHibernationCommand.self,
             CoderouterCommand.self,
             VMAgentShortFormCommand.self,
+            HelperCommand.self,
             CodexTeamsWatchCommand.self,
             CodexTeamsAppServerSupervisorCommand.self,
             NotifyCommand.self,

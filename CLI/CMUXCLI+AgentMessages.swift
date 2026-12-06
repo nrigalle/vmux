@@ -135,7 +135,7 @@ extension CMUXCLI {
         )
     }
 
-    private func runAgentMessageSend(_ args: [String], client: SocketClient, jsonOutput: Bool) throws {
+    func runAgentMessageSend(_ args: [String], client: SocketClient, jsonOutput: Bool) throws {
         let parsed = try Self.parseAgentMessageSendArguments(args)
         let (from, thread) = (parsed.from, parsed.thread)
         var params: [String: Any] = [:]

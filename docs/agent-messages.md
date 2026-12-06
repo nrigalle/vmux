@@ -42,6 +42,31 @@ The relay fix is on main; rebase when free.
 
 The terminal's chat view (Open terminal as chat) shows each delivered message as "Message from <sender>" in the turn it arrived in. Queued messages show above the composer until the agent takes them. The chat view reads delivered messages from the agent's transcript, so it shows them the same way after a restart.
 
+## Helper reports
+
+An agent can start a helper and get its results back as messages:
+
+```bash
+cmux helper launch --name builder-1 -- claude "build the parser"   # prints the launch id
+cmux helper report "parser done, 12 tests pass"                    # inside the helper
+cmux helper help "which branch should I use?"                      # inside the helper
+cmux helper list                                                   # recorded launches, newest first
+```
+
+`launch` starts the command in a new persistent workspace (see
+[local persistent terminals](local-persistent-terminals.md)) as a helper of the
+calling agent's surface, or of `--parent <surface>`. Every result goes to that
+parent with `agent.message.send`, from the helper's surface, under the helper's
+name, on one thread: the launch id. A report reads "Report from helper <name>:
+<text>", a request for help "Help requested by helper <name>: <text>", and when
+the command ends the parent gets "Helper <name> exited with code <N>." (128 plus
+the signal number when a signal ended it). The helper runs under
+`cmux helper run`, which lives in the helper's own terminal session: it holds no
+connection while the command runs, survives an app restart, and retries the exit
+message every 5 s for up to 10 minutes while the app does not answer. Each launch
+is also recorded in `~/.local/state/cmux/helper-launches/<launch id>.json` with
+the parent's surface, workspace and agent session and the helper's ids.
+
 ## Turning messages off
 
 Messages can be turned off for all of cmux, for one agent, or for one workspace.
