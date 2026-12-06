@@ -444,27 +444,34 @@ def scenario_install_a(checks: Checks) -> None:
         app.stop()
 
 
-def write_session_record(harness: Harness, claude_pid: int | None) -> None:
+def write_session_record(
+    harness: Harness, claude_pid: int | None, model: str = "claude-opus-5-5"
+) -> None:
     """Write the hook store record the mover reads: launch argv, folder, process.
 
     The launch capture holds the slot the session really ran on (slot 1), as the
-    wrapper's export puts it there; `pid` is the process its hooks ran in.
+    wrapper's export puts it there; `pid` is the process its hooks ran in; `model`
+    is the launch's `--model`. The record is stamped now: the hook store drops a
+    record not updated for 7 days (CLI/cmux.swift pruneExpired), so the fixed
+    12 Nov stamp made every move scenario fail from 19 Nov ("pane no longer runs
+    the session"), on every CLI.
     """
     claude = str(harness.tmp / "real-bin/claude")
+    flags = [LAUNCH_FLAGS[0], model, *LAUNCH_FLAGS[2:]]
     launch = {
-        "arguments": [claude, *LAUNCH_FLAGS, "--append-system-prompt", "You are W-1."],
+        "arguments": [claude, *flags, "--append-system-prompt", "You are W-1."],
         "executablePath": claude,
         "workingDirectory": str(harness.tmp / "proj"),
         "environment": {SLOT_VAR: str(harness.accounts / "1")},
-        "capturedAt": 1794496000.0,
+        "capturedAt": time.time() - 600,
     }
     record: dict[str, object] = {
         "sessionId": SESSION,
         "workspaceId": "W",
         "surfaceId": "P",
         "cwd": str(harness.tmp / "proj"),
-        "startedAt": 1794496000.0,
-        "updatedAt": 1794496406.0,
+        "startedAt": time.time() - 600,
+        "updatedAt": time.time(),
         "launchCommand": launch,
     }
     if claude_pid is not None:
@@ -590,27 +597,150 @@ def scenario_move(checks: Checks) -> None:
         run_mover(harness, env, REAL_LIMIT, claude.pid)
         claude.kill()
         command = respawn_command(checks, app, harness)
-        # The respawned pane runs that command in a pane environment with the app's
-        # minimal PATH; the person's login shell gives the real one.
-        pane_env = {
-            **app_env(harness, env),
-            "CMUX_SURFACE_ID": env["CMUX_SURFACE_ID"],
-            "CMUX_CLAUDE_HOOK_STATE_PATH": env["CMUX_CLAUDE_HOOK_STATE_PATH"],
-            "VMUX_CLAUDE_ACCOUNTS_DIR": env["VMUX_CLAUDE_ACCOUNTS_DIR"],
-            "CMUX_CLAUDE_WRAPPER_SHIM": str(harness.wrapper),
-        }
-        for name in (
-            "FAKE_CLAUDE_ARGS_LOG",
-            "FAKE_CLAUDE_ENV_LOG",
-            "FAKE_CLAUDE_CWD_LOG",
-        ):
-            pane_env[name] = env[name]
-        pane_env["FAKE_HOOK_SETTINGS"] = HOOK_SETTINGS
-        pane_env["REAL_CMUX_CLI"] = env["REAL_CMUX_CLI"]
+        pane_env = respawned_pane_env(harness, env)
         run(["/bin/sh", "-c", command], pane_env, harness.tmp)
         check_respawned_session(checks, harness)
         check_restore_keeps_slot(checks, harness, pane_env)
         app.stop()
+
+
+def respawned_pane_env(harness: Harness, env: dict[str, str]) -> dict[str, str]:
+    """Return the environment a respawned pane runs its command in.
+
+    The app's minimal PATH; the person's login shell in the command gives the real one.
+    """
+    pane_env = {
+        **app_env(harness, env),
+        "CMUX_SURFACE_ID": env["CMUX_SURFACE_ID"],
+        "CMUX_CLAUDE_HOOK_STATE_PATH": env["CMUX_CLAUDE_HOOK_STATE_PATH"],
+        "VMUX_CLAUDE_ACCOUNTS_DIR": env["VMUX_CLAUDE_ACCOUNTS_DIR"],
+        "CMUX_CLAUDE_WRAPPER_SHIM": str(harness.wrapper),
+    }
+    for name in ("FAKE_CLAUDE_ARGS_LOG", "FAKE_CLAUDE_ENV_LOG", "FAKE_CLAUDE_CWD_LOG"):
+        pane_env[name] = env[name]
+    pane_env["FAKE_HOOK_SETTINGS"] = HOOK_SETTINGS
+    pane_env["REAL_CMUX_CLI"] = env["REAL_CMUX_CLI"]
+    return pane_env
+
+
+FABLE = "claude-fable-5-2"
+OPUS = "claude-opus-5-5"
+FABLE_RECORD = "35ac8ce9-0647-49e8-b3d9-d383f8dd67b1"
+
+
+def fable_limit_transcript() -> str:
+    """Return a Fable reply then the live Fable-only limit record, both stamped now.
+
+    The record is the 12 Nov live one (model_requires_usage_credits, quota block
+    null, limit type seven_day_overage_included): only Fable is out on that login.
+    """
+    now = datetime.now(UTC)
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    reply = {
+        "uuid": "f-reply",
+        "timestamp": stamp,
+        "type": "assistant",
+        "isSidechain": False,
+        "message": {"model": FABLE},
+    }
+    info = {
+        "status": "rejected",
+        "resetsAt": int(now.timestamp()) + 5 * 86400,
+        "rateLimitType": "seven_day_overage_included",
+        "overageStatus": "rejected",
+        "isUsingOverage": False,
+    }
+    limit = {
+        "uuid": FABLE_RECORD,
+        "timestamp": stamp,
+        "type": "assistant",
+        "isSidechain": False,
+        "isApiErrorMessage": True,
+        "error": "rate_limit",
+        "apiError": "model_requires_usage_credits",
+        "quotaLimits": None,
+        "apiErrorParams": {"rate_limit_info": info},
+        "message": {"model": "<synthetic>"},
+    }
+    return json.dumps(reply) + "\n" + json.dumps(limit)
+
+
+def write_fable_state(accounts: Path, fable_out: set[str]) -> None:
+    """Write fresh readings for slots 1-3 (30 % used) with Fable out on `fable_out`.
+
+    Resets: slot 3 in 5 h, slot 1 (the failing session's) in 10 h, slot 2 in 50 h.
+    Probed now, so the mover reads no stale account and starts no probe.
+    """
+    now = time.time()
+    slots: dict[str, object] = {}
+    for name, hours in (("1", 10), ("2", 50), ("3", 5)):
+        reset = now + hours * 3600
+        window = {"kind": "seven_day", "utilization": 0.3, "resetsAt": reset}
+        marks = {"fable": now + 200 * 3600} if name in fable_out else {}
+        slots[name] = {
+            "reading": {"rejected": False, "windows": [window]},
+            "readAt": now,
+            "probedAt": now,
+            "placedSinceRead": 0,
+            "modelOutUntil": marks,
+        }
+    state: dict[str, object] = {"slots": slots, "decisions": {}, "parked": []}
+    state["placements"] = {}
+    (accounts / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def scenario_fable_limit(checks: Checks) -> None:
+    """Check the owner's rule (6 Dec 2026) on a real move of a Fable session.
+
+    Fable left on slot 2 only (slot 3 resets sooner but has no Fable): it moves to
+    slot 2 and resumes on Fable. Fable out everywhere: it moves to slot 3, the
+    soonest reset with room, and resumes on Opus (the resume is rebuilt with
+    `--model claude-opus-5-5`).
+    """
+    cases: tuple[tuple[set[str], str, str], ...] = (
+        ({"3"}, "2", FABLE),
+        ({"2", "3"}, "3", OPUS),
+    )
+    for fable_out, slot, model in cases:
+        with tempfile.TemporaryDirectory(prefix="vmux-acct-fable-") as directory:
+            harness = build_harness(Path(directory), include_default=False)
+            app = FakeAppSocket(path=harness.tmp / "app.sock")
+            app.start()
+            env = base_env(harness, app.path)
+            write_fable_state(harness.accounts, fable_out)
+            claude = subprocess.Popen(["/bin/sleep", "60"])
+            write_session_record(harness, claude.pid, model=FABLE)
+            run_mover(harness, env, fable_limit_transcript(), claude.pid)
+            claude.kill()
+            check_fable_move(checks, harness, app, env, (slot, model))
+            app.stop()
+
+
+def check_fable_move(
+    checks: Checks,
+    harness: Harness,
+    app: FakeAppSocket,
+    env: dict[str, str],
+    wanted: tuple[str, str],
+) -> None:
+    """Check one Fable move: one respawn, its log line, then the resumed session."""
+    slot, model = wanted
+    respawns = app.requests("surface.respawn")
+    checks.expect(len(respawns) == 1, f"fable to {slot}: respawns {len(respawns)}")
+    params = respawns[0].get("params") if respawns else None
+    command = str(params.get("command", "")) if isinstance(params, dict) else ""
+    note = f" model={OPUS}" if model == OPUS else ""
+    line = f"move session={SESSION} from=1 to={slot}{note}"
+    moved = any(line in entry for entry in log_lines(harness))
+    checks.expect(moved, f"fable to {slot}: log has {line!r}")
+    run(["/bin/sh", "-c", command], respawned_pane_env(harness, env), harness.tmp)
+    args = read_text(harness.args_log).splitlines()
+    models = [args[i + 1] for i, word in enumerate(args[:-1]) if word == "--model"]
+    resumed = "--resume" in args and args[args.index("--resume") + 1] == SESSION
+    checks.expect(resumed, f"fable to {slot}: resume of the same id, argv {args}")
+    checks.expect(models == [model], f"fable to {slot}: --model {models}, want {model}")
+    seen = chosen(read_env(harness.env_log))
+    checks.expect(seen == (slot, str(harness.accounts / slot)), f"fable: slot {seen}")
 
 
 def check_restore_keeps_slot(
@@ -698,6 +828,7 @@ def main() -> int:
     scenario_move_pane_reused(checks)
     scenario_live_run_1(checks)
     scenario_install_a(checks)
+    scenario_fable_limit(checks)
     for failure in checks.failures:
         sys.stdout.write(f"FAIL {failure}\n")
     summary = f"{len(checks.failures)} failed\n" if checks.failures else "PASS\n"
