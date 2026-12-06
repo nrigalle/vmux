@@ -7,12 +7,16 @@ second line `model=<id>` (no account has Fable left), the launch runs that model
 never touched. The CLI is a stub that records its argv and prints a fixed answer, so no
 build is needed. Run: python3 <this file>. CMUX_ACCOUNT_SWITCH_WRAPPER checks another
 wrapper copy (the negative control: the wrapper before the rule fails every case).
+With CMUX_ACCOUNT_SWITCH_CLI set to a CLI built from this tree, two more launches go
+through the real `pick` on a state where Fable is out everywhere, then left on slot 2.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+import json
+import time
 import tempfile
 
 from pathlib import Path
@@ -95,11 +99,58 @@ def run_case(checks: Checks, index: int, case: Case) -> None:
         checks.expect(slot == str(harness.accounts / "1"), f"case {index}: slot {slot}")
 
 
+def write_state(accounts: Path, fable_left: set[str]) -> None:
+    """Write fresh 7-day readings; Fable is out except on `fable_left`."""
+    now = time.time()
+    resets = {"default": 30, "1": 10, "2": 100, "3": 100}
+    slots = {
+        name: {
+            "reading": {
+                "rejected": False,
+                "windows": [
+                    {
+                        "kind": "seven_day",
+                        "utilization": 0.3,
+                        "resetsAt": now + h * 3600,
+                    }
+                ],
+            },
+            "readAt": now,
+            "probedAt": now,
+            "placedSinceRead": 0,
+            "modelOutUntil": {} if name in fable_left else {"fable": now + 200 * 3600},
+        }
+        for name, h in resets.items()
+    }
+    state = {"slots": slots, "decisions": {}, "parked": [], "placements": {}}
+    (accounts / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def run_real_cli(checks: Checks, cli: str) -> None:
+    """Launch Fable through the real CLI: Opus on slot 1, then Fable on slot 2."""
+    for fable_left, slot, model in ((set(), "1", OPUS), ({"2"}, "2", FABLE)):
+        with tempfile.TemporaryDirectory(prefix="vmux-owner-rule-cli-") as directory:
+            harness = build_harness(Path(directory))
+            write_state(harness.accounts, fable_left)
+            app = FakeAppSocket(path=harness.tmp / "app.sock")
+            app.start()
+            env = {**base_env(harness, app.path), "REAL_CMUX_CLI": cli}
+            run_wrapper(harness, env, ["--model", FABLE, "hi"])
+            app.stop()
+            args = read_text(harness.args_log).splitlines()
+            got = (read_env(harness.env_log).get(SLOT_VAR), args[-3:])
+            want = (str(harness.accounts / slot), ["--model", model, "hi"])
+            checks.expect(got == want, f"real CLI: got {got}, want {want}")
+
+
 def main() -> int:
     """Run every case, print each failure, and return 1 on any."""
     checks = Checks()
     for index, case in enumerate(CASES):
         run_case(checks, index, case)
+    cli = os.environ.get("CMUX_ACCOUNT_SWITCH_CLI", "")
+    if cli and cli != "/usr/bin/false":
+        run_real_cli(checks, cli)
     for failure in checks.failures:
         sys.stderr.write(f"FAIL {failure}\n")
     sys.stdout.write(f"{len(CASES)} cases, {len(checks.failures)} failures\n")
