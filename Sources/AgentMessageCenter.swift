@@ -143,6 +143,10 @@ enum AgentMessageCenter {
             "delivered_via": message.deliveredVia ?? NSNull(),
             "read_at": message.readAt?.timeIntervalSince1970 ?? NSNull(),
             "failure_reason": message.failureReason ?? NSNull(),
+            // Vmux team fields (unit 2); null on a plain agent message.
+            "kind": message.kind ?? NSNull(),
+            "team": message.team ?? NSNull(),
+            "coalesce_key": message.coalesceKey ?? NSNull(),
         ]
     }
 }

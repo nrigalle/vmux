@@ -1,3 +1,4 @@
+import CMUXAgentLaunch
 import CmuxAgentJournal
 import CmuxControlSocket
 import Foundation
@@ -11,6 +12,8 @@ struct AgentMessageRecipient: Sendable {
     let workspaceTitle: String
     /// True when cmux has seen agent hook activity on the surface.
     let hasAgent: Bool
+    /// The surface's restart-stable id, for the Vmux team order check.
+    var stableSurfaceId: String?
 }
 
 extension TerminalController {
@@ -135,15 +138,36 @@ extension TerminalController {
             )
         }
 
+        // Vmux team fields (DESIGN.md §1, unit 2). An order or stop keeps its kind, and so its
+        // order header, only when the sender's pane, proven from the socket peer's own process
+        // chain, is the recipient's parent or the team's lead; its seat name then replaces the
+        // given sender name. Otherwise it is stored as a note and the reply says why.
+        let team = Self.agentMessageTrimmed(params["team"])
+        var kind = Self.agentMessageTrimmed(params["kind"])
+        var checkedSender: String?
+        var orderCheck: String?
+        if kind == AgentMessageTeamKind.order || kind == AgentMessageTeamKind.stop {
+            switch Self.vmuxTeamOrderVerdict(peer: SocketCommandTaskPolicy.peerProcessID, team: team, recipientStableId: recipient.stableSurfaceId) {
+            case .checked(let seat):
+                checkedSender = seat
+                orderCheck = "checked"
+            case .unchecked(let why):
+                kind = AgentMessageTeamKind.note
+                orderCheck = why
+            }
+        }
         let draft = AgentMessageDraft(
-            senderName: senderTitle ?? senderName,
+            senderName: checkedSender ?? senderTitle ?? senderName,
             senderSurfaceId: senderSurfaceId,
             senderWorkspaceId: senderWorkspaceId,
             recipientSurfaceId: recipient.surfaceId.uuidString,
             recipientWorkspaceId: recipient.workspaceId.uuidString,
             body: body,
             threadId: Self.agentMessageTrimmed(params["thread_id"]),
-            inReplyTo: replyTo
+            inReplyTo: replyTo,
+            kind: kind,
+            team: team,
+            coalesceKey: Self.agentMessageTrimmed(params["coalesce_key"])
         )
         do {
             let message = try store.append(draft)
@@ -152,6 +176,7 @@ extension TerminalController {
             payload["recipient_workspace_ref"] = recipient.workspaceRef
             payload["recipient_workspace_title"] = recipient.workspaceTitle
             payload["recipient_has_agent"] = recipient.hasAgent
+            if let orderCheck { payload["order_check"] = orderCheck }
             return .ok(payload)
         } catch let error as AgentMessageBlockedError {
             return Self.agentMessageBlockedResult(error.block, recipient: recipient)
@@ -424,7 +449,8 @@ extension TerminalController {
             surfaceRef: v2EnsureHandleRef(kind: .surface, uuid: surfaceId),
             workspaceRef: v2EnsureHandleRef(kind: .workspace, uuid: workspace.id),
             workspaceTitle: workspace.title,
-            hasAgent: workspace.agentLifecycleStatesByPanelId[surfaceId]?.isEmpty == false
+            hasAgent: workspace.agentLifecycleStatesByPanelId[surfaceId]?.isEmpty == false,
+            stableSurfaceId: workspace.panels[surfaceId]?.stableSurfaceId.uuidString
         )
     }
 
@@ -457,6 +483,25 @@ extension TerminalController {
     }
 
     // MARK: - Helpers
+
+    /// The order check of a Vmux team message (unit 2): the stable pane id named by the
+    /// topmost process under this app above the socket peer (the sending command's own
+    /// environment is never taken: anyone can set it), then the team's pane records
+    /// (``VmuxTeamOrderCheck``). The store root is the team folder's parent when it holds
+    /// `by-pane/`, else the app's own. O(process depth) sysctl reads and three small file reads.
+    nonisolated static func vmuxTeamOrderVerdict(peer: pid_t?, team: String?, recipientStableId: String?) -> VmuxTeamOrderCheck.Verdict {
+        guard let peer, peer > 0, let start = VmuxTeamCallerProof.parent(of: peer) else {
+            return .unchecked("the sending process could not be identified")
+        }
+        let app = getpid()
+        let chain = VmuxTeamCallerProof.ancestors(from: start, app: app)
+        let root = VmuxTeamOrderCheck.root(forTeamFolder: team, fallbackRoot: VmuxTeamFolder.standardRoot())
+        return VmuxTeamOrderCheck.decide(
+            senderStableID: VmuxTeamCallerProof.provenStableID(chain, app: app),
+            recipientStableID: recipientStableId,
+            root: root
+        )
+    }
 
     nonisolated static func agentMessageTrimmed(_ raw: Any?) -> String? {
         guard let string = raw as? String else { return nil }
@@ -515,6 +560,11 @@ extension TerminalController {
             return String(
                 localized: "socket.agentMessage.error.targetNotFound",
                 defaultValue: "No workspace or surface matches that target."
+            )
+        case .invalidTeamField:
+            return String(
+                localized: "socket.agentMessage.error.invalidTeamField",
+                defaultValue: "The team kind must be note, order, ask, blocked or stop, and team and coalesce_key one line of at most 1,024 characters."
             )
         }
     }

@@ -19,12 +19,9 @@ import Foundation
 //   hook (unit 4, +VmuxTeamHooks), ack, adopt and revive (unit 5, +VmuxTeamLifecycle), mcp
 //   (unit 6, +VmuxTeamMCP), status (unit 7, +VmuxTeamStatus); plan and fsck are the store's
 //   (+VmuxTeamStore).
-// - One delivery path: every message is a mailbox line; `deliver` types one line pointing at
-//   the lines not delivered yet and moves the seat's read mark only when the agent's own submit
-//   event (or its transcript when the event stream is refused) proves it: the guaranteed paste
-//   of `cmux paste --submit`. `send` = mailbox line + deliver; ledger wakes run deliver. The
-//   read mark is the team scripts' own (see CMUXCLI+VmuxTeamDelivery.swift), so the scripts and
-//   the commands never type a line twice.
+// - One delivery path (unit 2): every message is a record in the app's agent message journal,
+//   delivered by the seat's own hooks and exported to its MAILBOX.md and ORDERS.md; `deliver`
+//   is the nudge, the one fixed line ever typed (CMUXCLI+VmuxTeamOrders.swift).
 // - Every refusal is named and leaves nothing written. Exit 0 done, 1 not done, 2 refused.
 
 /// A team's files, from its `team.toml` or its store folder.

@@ -156,10 +156,23 @@ public final class AgentMessageStore: @unchecked Sendable {
     /// on disk. Throws ``AgentMessageValidationError`` for a bad draft,
     /// ``AgentMessageBlockedError`` when messages are off for the recipient,
     /// and ``AgentMessagePersistenceError`` when the record can't be written.
+    ///
+    /// Coalescing (team digests): a draft with a ``AgentMessageDraft/coalesceKey``
+    /// is merged, under the same lock, with the queued message to the same
+    /// recipient that holds that key and that no wake hook has reserved. The
+    /// stored message gets the older body, a line break and the new body, and
+    /// the older message fails with ``AgentMessage/coalescedReason``. So at
+    /// most one such message waits per recipient and key, and a body reserved
+    /// for delivery is never changed under the hook. No new record kind: an
+    /// older binary replays the same outcome. The new record is written
+    /// first, so a lost failed-record repeats a fact after a restart, never
+    /// drops one. A merge past ``AgentMessageDraft/maximumBodyBytes`` is not
+    /// made: the draft is queued on its own. Cost: one scan of the inbox,
+    /// O(messages), only for a draft with a key.
     @discardableResult
     public func append(_ draft: AgentMessageDraft) throws -> AgentMessage {
         let draft = try draft.validated()
-        let message = try lock.withLock {
+        let (message, coalesced) = try lock.withLock { () -> (AgentMessage, AgentMessage?) in
             if let block = blockLocked(
                 recipientSurfaceId: draft.recipientSurfaceId,
                 recipientWorkspaceId: draft.recipientWorkspaceId
@@ -168,17 +181,21 @@ public final class AgentMessageStore: @unchecked Sendable {
             }
             let id = makeId()
             let parent = draft.inReplyTo.flatMap { messagesById[$0] }
+            let older = coalesceTargetLocked(for: draft)
             let message = AgentMessage(
                 id: id,
-                threadId: draft.threadId ?? parent?.threadId ?? id,
+                threadId: older?.threadId ?? draft.threadId ?? parent?.threadId ?? id,
                 senderName: draft.senderName,
                 senderSurfaceId: draft.senderSurfaceId,
                 senderWorkspaceId: draft.senderWorkspaceId,
                 recipientSurfaceId: draft.recipientSurfaceId,
                 recipientWorkspaceId: draft.recipientWorkspaceId,
-                body: draft.body,
+                body: older.map { $0.body + "\n" + draft.body } ?? draft.body,
                 createdAt: now(),
-                inReplyTo: draft.inReplyTo
+                inReplyTo: draft.inReplyTo,
+                kind: draft.kind,
+                team: draft.team,
+                coalesceKey: draft.coalesceKey
             )
             do {
                 try appendRecord(Record(kind: .message, message: message))
@@ -188,15 +205,36 @@ public final class AgentMessageStore: @unchecked Sendable {
             messagesById[id] = message
             order.append(id)
             recordsSinceCompaction += 1
+            let coalesced = older.map { failLocked(id: $0.id, reason: AgentMessage.coalescedReason, at: message.createdAt) }
             if let fileURL,
                order.count > Self.compactionThreshold,
                recordsSinceCompaction >= Self.compactionThreshold {
                 compact(to: fileURL)
             }
-            return message
+            return (message, coalesced)
+        }
+        if let coalesced {
+            publish([coalesced], as: .failed)
         }
         onChange?(AgentMessageStoreChange(message: message, state: .queued))
         return message
+    }
+
+    /// The queued, unreserved message a keyed draft merges into, nil when
+    /// none or when the merged body would pass the size limit. Must hold
+    /// `lock`. O(messages).
+    private func coalesceTargetLocked(for draft: AgentMessageDraft) -> AgentMessage? {
+        guard let key = draft.coalesceKey else { return nil }
+        for id in order.reversed() {
+            guard let message = messagesById[id],
+                  message.coalesceKey == key,
+                  message.recipientSurfaceId == draft.recipientSurfaceId,
+                  message.state == .queued,
+                  !isDeferredMessageReserved(id) else { continue }
+            let mergedBytes = message.body.utf8.count + 1 + draft.body.utf8.count
+            return mergedBytes <= AgentMessageDraft.maximumBodyBytes ? message : nil
+        }
+        return nil
     }
 
     /// Marks every queued message for the recipient delivered and returns

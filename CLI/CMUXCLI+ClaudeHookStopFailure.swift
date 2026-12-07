@@ -1474,9 +1474,11 @@ extension CMUXCLI {
                 (the first open from a pane makes it the team's lead; the seat gets a unit named after it)
                 (refused under 15 GiB free disk, or at or under the memory floor: [watch] open_floor_percent, default 10 %;
                  [floors] memory_percent overrides it)
-           cmux team send <SEAT> <text> [--if-idle] [--wait [--timeout <s>]]   (a mailbox line, then deliver)
+           cmux team send <SEAT|lead|parent> <text> [--kind note|order|ask|blocked|stop] [--if-idle] [--wait [--timeout <s>]]
+                (one message in the app's journal, delivered by the seat's hooks, never typed)
+           cmux team ask "<question, options, your pick>"   (an ask to your parent, else the lead)
            cmux team wait [--children any|all|<SEAT>] [--timeout <s>]          (returns on a child's news)
-           cmux team deliver <SEAT>          (types the undelivered mailbox lines once, proven)
+           cmux team deliver <SEAT>          (the nudge: types `vmux: read your orders` once when messages wait)
            cmux team ledger <unit> <event> [hash] [proof] [note] | ledger show | ledger ready
            cmux team idle [--minutes <n>]    | ls [--json]   (one status record per seat)
            cmux team close <SEAT>

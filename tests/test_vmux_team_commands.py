@@ -153,7 +153,11 @@ class TeamCommandsTest(unittest.TestCase):
         _ = self.config.write_text(
             TEAM_TOML.replace("[team]\n", folder), encoding="utf-8"
         )
-        self.answers = {}
+        # Unit 2: team messages ride the app's journal; this fake stores each one.
+        self.answers = {
+            "agent.message.send": {"id": "m0001-0000", "state": "queued"},
+            "agent.message.list": {"messages": []},
+        }
         self.server = FakeAppServer(str(self.tmp / "app.sock"), self.answers)
         self.thread = threading.Thread(target=self.server.serve_forever)
         self.thread.start()
@@ -304,26 +308,26 @@ class TeamCommandsTest(unittest.TestCase):
         assert self.ledger() == before
 
     def test_ledger_event_mails_and_wakes_the_next_seat(self):
-        """A staged hash goes to the checker's mailbox and starts a verified wake."""
+        """A staged hash tells the checker; a seat with no pane gets it in its mailbox."""
         self.spec()
         mailbox = self.team / "seats" / "A" / "MAILBOX.md"
         assert "LEDGER unit u1 is opened for you by LEAD-X" in mailbox.read_text()
         proof = "seats/A/MAILBOX.md"
         staged = self.cli("ledger", "u1", "staged", "abc1234", proof, "done")
         assert staged.returncode == 0, staged.stderr
-        assert "told: B" in staged.stdout
+        # B has no open pane in the registry: the journal cannot address it, so the
+        # line waits in its mailbox for the scripts, and the output says so.
+        assert (
+            "told: B (mailbox only: B is not an open seat of this team)"
+            in staged.stdout
+        )
         rows = [row.split("\t") for row in self.ledger().splitlines()]
         assert [row[3] for row in rows] == ["spec", "staged"]
         note = (self.team / "seats" / "B" / "MAILBOX.md").read_text()
         assert "unit u1 is staged at abc1234 by A" in note
-        log = self.team / "state" / "team-wakes.log"
-        deadline = time.monotonic() + WAKE_WAIT_S
-        while time.monotonic() < deadline and "UNSUBMITTED B" not in self.read(log):
-            time.sleep(0.1)
-        # B has no open pane in the registry: the wake must say so, never claim a send.
-        assert "UNSUBMITTED B: not an open seat of this team" in self.read(log)
-        assert "lines 1-1 wait in its mailbox" in self.read(log)
-        assert "SUBMITTED B:" not in self.read(log).replace("UNSUBMITTED B:", "")
+        log = self.read(self.team / "state" / "team-wakes.log")
+        assert "MAILBOX ONLY B: B is not an open seat of this team" in log
+        assert "terminal.paste" not in self.methods()
 
     def test_ledger_refuses_a_proof_path_that_does_not_exist(self):
         """A proof that names no file is refused before anything is written."""
@@ -334,8 +338,8 @@ class TeamCommandsTest(unittest.TestCase):
         assert "proof path 'nowhere.md:3' does not exist" in staged.stderr
         assert self.ledger() == before
 
-    def test_send_to_a_pane_without_an_agent_is_unsubmitted(self):
-        """No agent in the pane: the line waits in the mailbox, nothing is typed."""
+    def test_send_to_a_pane_without_an_agent_is_held(self):
+        """No agent in the pane: the send is queued in the journal; the nudge types nothing."""
         self.register("A")
         self.answers["surface.input_state"] = {
             "surface_id": SURFACE,
@@ -343,44 +347,49 @@ class TeamCommandsTest(unittest.TestCase):
             "state": "unknown",
         }
         sent = self.cli("send", "A", "hello there")
-        assert sent.returncode == 1, sent.stdout + sent.stderr
+        assert sent.returncode == 0, sent.stdout + sent.stderr
+        assert "SENT A: message m0001-00 queued" in sent.stdout
+        queued = {
+            "id": "m0001-0000",
+            "recipient_surface_id": SURFACE,
+            "state": "queued",
+        }
+        self.answers["agent.message.list"] = {"messages": [queued]}
+        held = self.cli("deliver", "A")
+        assert held.returncode == 0, held.stdout + held.stderr
         assert (
-            "UNSUBMITTED A: line 1: no agent runs in its pane surface:7" in sent.stdout
+            "HELD A: no agent runs in its pane surface:7; nothing typed" in held.stdout
         )
         assert "terminal.paste" not in self.methods()
         mailbox = (self.team / "seats" / "A" / "MAILBOX.md").read_text()
-        assert mailbox.endswith(" from A | hello there\n")
-        confirmed = cast("dict[str, int]", self.checkpoint("A")["confirmed"])
-        assert confirmed["lines"] == 0
+        assert mailbox.endswith(" from A | hello there | -\n")
 
     def test_send_to_an_unknown_seat_is_unsubmitted(self):
-        """A seat missing from the registry is UNSUBMITTED without any app request."""
+        """A seat missing from the registry is UNSUBMITTED; nothing is stored or exported."""
         sent = self.cli("send", "B", "hello")
         assert sent.returncode == 1
-        assert "UNSUBMITTED B: line 1: not an open seat of this team" in sent.stdout
-        assert "terminal.paste" not in self.methods()
+        assert (
+            "UNSUBMITTED B: B is not an open seat of this team; nothing sent"
+            in sent.stdout
+        )
+        assert "agent.message.send" not in self.methods()
+        assert not (self.team / "seats" / "B" / "MAILBOX.md").exists()
         nobody = self.cli("send", "ZED", "hello")
         assert "UNSUBMITTED ZED: no seat folder" in nobody.stdout
         assert not (self.team / "seats" / "ZED").exists()
 
     def test_delivered_lines_are_never_typed_again(self):
-        """Lines the team scripts marked read are not delivered again: no app request.
+        """Deliver is the nudge: with nothing queued in the journal, nothing is typed.
 
-        One delivery path, one read mark (VMUX-LEAD 12:55Z and the lead's round 2
-        decision): the checkpoint scripts/mark_read.sh writes, or only its count.
+        Mailbox lines are an export; the journal state is the one read mark (unit 2).
         """
         self.register("A")
         box = self.team / "seats" / "A"
         _ = (box / "MAILBOX.md").write_text("one\ntwo\n", encoding="utf-8")
-        self.mark_read("A")
         again = self.cli("deliver", "A")
         assert again.returncode == 0, again.stdout + again.stderr
-        assert "NOTHING NEW A: 2 mailbox lines, all delivered" in again.stdout
-        assert self.methods() == []
-        _ = (self.team / "state" / "ping-locks" / "A.json").unlink()
-        counted = self.cli("deliver", "A")
-        assert "NOTHING NEW A: 2 mailbox lines, all delivered" in counted.stdout
-        assert self.methods() == []
+        assert "NOTHING NEW A: no message waits for it in the journal" in again.stdout
+        assert self.methods() == ["agent.message.list"]
 
     def test_defaults_without_a_team_file(self):
         """No team file, no lead: the opener lands its unit and answers questions."""
@@ -450,10 +459,18 @@ class TeamCommandsTest(unittest.TestCase):
             "ledger", "u1", "dropped", "-", "-", "not needed", seat="LEAD-X"
         )
         assert dropped.returncode == 0, dropped.stderr
+        # Unit 2: the guard reads the journal; the exported mailbox lines are covered.
+        queued = {
+            "id": "m0001-0000",
+            "recipient_surface_id": SURFACE,
+            "state": "queued",
+        }
+        queued["team"] = str(self.team)
+        self.answers["agent.message.list"] = {"messages": [queued]}
         unread = self.cli("close", "A")
         assert unread.returncode == 2
-        assert "mailbox lines 1-2 not delivered yet" in unread.stderr
-        self.mark_read("A")
+        assert "1 team message(s) to it not read yet (first m0001-00" in unread.stderr
+        self.answers["agent.message.list"] = {"messages": []}
         closed = self.cli("close", "A")
         assert closed.returncode == 0, closed.stderr
         closes = [sent for method, sent in self.requests() if method == "surface.close"]
@@ -560,16 +577,19 @@ class TeamCommandsTest(unittest.TestCase):
         assert "B has no open child seat" in orphan.stderr
 
     def test_send_if_idle_defers_while_the_seat_works(self):
-        """`send --if-idle` to a working seat: DEFERRED, line kept, nothing typed."""
+        """`send --if-idle` to a working seat: DEFERRED, queued in the journal, not typed."""
         self.register("A")
         rows = [{"surface_id": SURFACE, "state": "working"}]
         self.answers["system.agent_status"] = {"surfaces": rows}
         sent = self.cli("send", "A", "later please", "--if-idle", seat="LEAD-X")
         assert sent.returncode == 3, sent.stdout + sent.stderr
-        assert "DEFERRED A: its turn has not ended (working)" in sent.stdout
+        assert (
+            "DEFERRED A: its turn has not ended (working); message m0001-00"
+            in sent.stdout
+        )
         assert "terminal.paste" not in self.methods()
         mailbox = (self.team / "seats" / "A" / "MAILBOX.md").read_text()
-        assert mailbox.endswith(" from LEAD-X | later please\n")
+        assert mailbox.endswith(" from LEAD-X | later please | -\n")
 
     def test_idle_gate_is_off_unless_the_team_opts_in(self):
         """TEAM-REVIEW 9: TEAM_SEAT alone (a running team's seat) gets no gate."""
@@ -628,7 +648,7 @@ class TeamCommandsTest(unittest.TestCase):
         return self.cli("send", "A", f"message-{index:03d}-{BODY}", seat="O")
 
     def test_review_1_parallel_sends_keep_every_line(self):
-        """TEAM-REVIEW 1: PARALLEL senders at once keep each line whole."""
+        """TEAM-REVIEW 1: PARALLEL senders at once keep each exported line whole."""
         self.register("A", surface=CHILD_A)
         for existing in (False, True):
             box = self.team / "seats" / "A" / "MAILBOX.md"
@@ -640,28 +660,32 @@ class TeamCommandsTest(unittest.TestCase):
             whole = {
                 line.split("| ", 1)[1]
                 for line in text.splitlines()
-                if "| message-" in line and line.endswith(BODY)
+                if "| message-" in line and line.endswith(f"{BODY} | -")
             }
             assert len(whole) == PARALLEL, f"{len(whole)} whole lines of {PARALLEL}"
             assert len(text.splitlines()) == PARALLEL
-            # No agent in the fake pane: every sender says its own line waits.
-            assert {result.returncode for result in results} == {1}
+            # Each send landed in the (fake) journal: SENT, exit 0, nothing typed.
+            assert {result.returncode for result in results} == {0}
+            assert "terminal.paste" not in self.methods()
             box.unlink()
 
     def test_review_2_unverified_send_is_not_submitted(self):
-        """TEAM-REVIEW 2: stream refused, no transcript, empty box: exit 1."""
+        """TEAM-REVIEW 2, unit 2: a send is never typed, so no unproven paste can count.
+
+        It is SENT once the journal holds it; the scripts' checkpoint keeps only their
+        keys and covers the exported line, so their sweep never types it.
+        """
         self.register("A", surface=CHILD_A)
         self.answers["surface.input_state"] = {"state": "empty", "agent": True}
         self.answers["events.stream"] = None
         sent = self.cli("send", "A", "hello", seat="O")
-        assert sent.returncode == 1, sent.stdout
-        assert "UNSUBMITTED A: line 1:" in sent.stdout
-        assert "UNVERIFIED" in sent.stdout
+        assert sent.returncode == 0, sent.stdout
+        assert "SENT A: message m0001-00 queued" in sent.stdout
+        assert "terminal.paste" not in self.methods()
         stored = self.checkpoint("A")
         assert set(stored) <= SCRIPT_KEYS
-        assert cast("dict[str, int]", stored["confirmed"])["lines"] == 0
-        assert stored["failures"] == 1
-        assert (self.team / "state" / "read-mark" / "A").read_text() == "0\n"
+        assert cast("dict[str, int]", stored["confirmed"])["lines"] == 1
+        assert (self.team / "state" / "read-mark" / "A").read_text() == "1\n"
 
     def test_review_3_wait_any_blocks_while_a_child_was_already_idle(self):
         """TEAM-REVIEW 3: B idle from the start, C working: CHECK-IN; C done is news."""
@@ -907,45 +931,31 @@ class TeamCommandsTest(unittest.TestCase):
         assert "STALLED" not in again.stdout
 
     def test_a_proven_delivery_writes_the_scripts_checkpoint(self):
-        """One read mark: a submit proven by the transcript confirms the scripts' way.
+        """One read mark: an exported line confirms the scripts' checkpoint their way.
 
-        The checkpoint holds only the keys scripts/notify_due.py loads, confirmed at the
-        mailbox's end (lines, inode, device, byte offset); read-mark exports the count;
-        a second delivery types nothing.
+        When every older line was delivered, the checkpoint holds only the keys
+        scripts/notify_due.py loads, confirmed at the mailbox's end (lines, inode,
+        device, byte offset), and read-mark exports the count. Older lines the scripts
+        have not delivered stay theirs: the mark does not move past them.
         """
         self.register("A", surface=CHILD_A)
         box = self.team / "seats" / "A" / "MAILBOX.md"
         _ = box.write_text("one\ntwo\n", encoding="utf-8")
-        transcript = self.tmp / "agent.jsonl"
-        _ = transcript.write_text("", encoding="utf-8")
-        record = {"sessionId": "s-1", "workspaceId": WORKSPACE, "surfaceId": CHILD_A}
-        record |= {"transcriptPath": str(transcript), "pid": os.getpid()}
-        record |= {"startedAt": time.time(), "updatedAt": time.time()}
-        store = {"version": 1, "sessions": {"s-1": record}}
-        _ = (self.tmp / "hooks.json").write_text(json.dumps(store), encoding="utf-8")
-        if self.server is not None:
-            self.server.transcript = transcript
-        self.answers["surface.input_state"] = {"state": "empty", "agent": True}
-        self.answers["events.stream"] = None
-        sent = self.cli("deliver", "A", seat="O")
+        self.mark_read("A")
+        sent = self.cli("send", "A", "three", seat="O")
         assert sent.returncode == 0, sent.stdout + sent.stderr
-        assert "SUBMITTED A: lines 1-2: OK" in sent.stdout
         stored = self.checkpoint("A")
         assert set(stored) <= SCRIPT_KEYS
         stat = box.stat()
-        expected = {"lines": 2, "inode": stat.st_ino, "device": stat.st_dev}
+        expected = {"lines": 3, "inode": stat.st_ino, "device": stat.st_dev}
         expected["offset"] = stat.st_size
         assert stored["confirmed"] == expected
-        assert (stored["attempt"], stored["failures"]) == (None, 0)
-        assert (self.team / "state" / "read-mark" / "A").read_text() == "2\n"
-        pastes = [
-            sent for method, sent in self.requests() if method == "terminal.paste"
-        ]
-        typed = [str(sent["text"]) for sent in pastes]
-        assert typed == [f"You are A. Read lines 1 through 2 of {box}. {typed[0][-9:]}"]
-        again = self.cli("deliver", "A", seat="O")
-        assert "NOTHING NEW A: 2 mailbox lines, all delivered" in again.stdout
-        assert self.methods().count("terminal.paste") == 1
+        assert (self.team / "state" / "read-mark" / "A").read_text() == "3\n"
+        _ = box.write_text(box.read_text() + "four, from the scripts\n")
+        later = self.cli("send", "A", "five", seat="O")
+        assert later.returncode == 0, later.stdout + later.stderr
+        assert cast("dict[str, int]", self.checkpoint("A")["confirmed"])["lines"] == 3
+        assert "terminal.paste" not in self.methods()
 
     def test_watch_types_no_waiting_mail(self):
         """No typed sweep (lead, 16:08Z): an idle seat's waiting lines are left."""

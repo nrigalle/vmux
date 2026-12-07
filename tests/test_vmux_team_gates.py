@@ -134,7 +134,11 @@ class GateTest(unittest.TestCase):
         self.config = self.tmp / "team.toml"
         header = f'[team]\nfolder = "{self.team}"\n'
         _ = self.config.write_text(TEAM_TOML.replace("[team]\n", header))
-        self.answers = {}
+        # Unit 2: team messages ride the app's journal; this fake stores each one.
+        self.answers = {
+            "agent.message.send": {"id": "m0001-0000", "state": "queued"},
+            "agent.message.list": {"messages": []},
+        }
         self.app = FakeApp(str(self.tmp / "app.sock"), self.answers)
         self.thread = threading.Thread(target=self.app.serve_forever)
         self.thread.start()

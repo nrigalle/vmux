@@ -57,8 +57,25 @@ public struct AgentMessage: Codable, Sendable, Equatable, Identifiable {
     /// `claude.wake` or `codex.prompt-submit`.
     public internal(set) var deliveredVia: String?
     public internal(set) var readAt: Date?
-    /// Set when the message failed: an ``AgentMessageBlock/reason`` code.
+    /// Set when the message failed: an ``AgentMessageBlock/reason`` code, or
+    /// ``AgentMessage/coalescedReason`` when a newer message took its body.
     public internal(set) var failureReason: String?
+    /// Team fields (Vmux team orders, 6 Dec 2026). Optional strings, so a
+    /// journal written by an older binary loads (they read as nil) and an
+    /// older binary reads a newer journal (it skips keys it doesn't know).
+    /// No enum: a kind an older binary has never seen can't fail a decode.
+    /// `kind` is a team message kind (``AgentMessageTeamKind``), nil for a
+    /// plain agent message.
+    public let kind: String?
+    /// The team the message belongs to: its folder, absolute.
+    public let team: String?
+    /// Queued messages to one recipient that share this key are merged into
+    /// one under the store's lock (``AgentMessageStore/append(_:)``).
+    public let coalesceKey: String?
+
+    /// Failure reason of a queued message whose body moved into a newer
+    /// message with the same coalesce key. It was never shown to its agent.
+    public static let coalescedReason = "coalesced"
 
     public init(
         id: String,
@@ -75,7 +92,10 @@ public struct AgentMessage: Codable, Sendable, Equatable, Identifiable {
         deliveredAt: Date? = nil,
         deliveredVia: String? = nil,
         readAt: Date? = nil,
-        failureReason: String? = nil
+        failureReason: String? = nil,
+        kind: String? = nil,
+        team: String? = nil,
+        coalesceKey: String? = nil
     ) {
         self.id = id
         self.threadId = threadId
@@ -92,7 +112,29 @@ public struct AgentMessage: Codable, Sendable, Equatable, Identifiable {
         self.deliveredVia = deliveredVia
         self.readAt = readAt
         self.failureReason = failureReason
+        self.kind = kind
+        self.team = team
+        self.coalesceKey = coalesceKey
     }
+
+    /// True for a team order whose sender cmux checked: the app stores the
+    /// kinds `order` and `stop` only after it resolved the sender's pane to
+    /// the recipient's parent or lead; any other sender's kind is `note`.
+    public var isCheckedTeamOrder: Bool {
+        kind == AgentMessageTeamKind.order || kind == AgentMessageTeamKind.stop
+    }
+}
+
+/// The kinds of a team message (DESIGN.md §1 MCP `team_send`), as plain
+/// strings: the journal stores them in ``AgentMessage/kind``.
+public enum AgentMessageTeamKind {
+    public static let note = "note"
+    public static let order = "order"
+    public static let ask = "ask"
+    public static let blocked = "blocked"
+    public static let stop = "stop"
+    /// Every kind a sender may give.
+    public static let all: Set<String> = [note, order, ask, blocked, stop]
 }
 
 /// What a sender supplies; the store assigns ids and timestamps.
@@ -105,6 +147,11 @@ public struct AgentMessageDraft: Sendable, Equatable {
     public var body: String
     public var threadId: String?
     public var inReplyTo: String?
+    /// See ``AgentMessage/kind``, ``AgentMessage/team`` and
+    /// ``AgentMessage/coalesceKey``.
+    public var kind: String?
+    public var team: String?
+    public var coalesceKey: String?
 
     public init(
         senderName: String,
@@ -114,7 +161,10 @@ public struct AgentMessageDraft: Sendable, Equatable {
         recipientWorkspaceId: String? = nil,
         body: String,
         threadId: String? = nil,
-        inReplyTo: String? = nil
+        inReplyTo: String? = nil,
+        kind: String? = nil,
+        team: String? = nil,
+        coalesceKey: String? = nil
     ) {
         self.senderName = senderName
         self.senderSurfaceId = senderSurfaceId
@@ -124,6 +174,9 @@ public struct AgentMessageDraft: Sendable, Equatable {
         self.body = body
         self.threadId = threadId
         self.inReplyTo = inReplyTo
+        self.kind = kind
+        self.team = team
+        self.coalesceKey = coalesceKey
     }
 }
 
@@ -173,6 +226,10 @@ public enum AgentMessageValidationError: Error, Equatable, Sendable {
     case controlCharacterInBody
     case invalidSenderName
     case missingRecipient
+    /// A team field (kind, team, coalesce key) is not one line of at most
+    /// ``AgentMessageDraft/maximumTeamFieldLength`` characters, or the kind
+    /// is not one of ``AgentMessageTeamKind/all``.
+    case invalidTeamField
 }
 
 extension AgentMessageDraft {
@@ -182,6 +239,8 @@ extension AgentMessageDraft {
     public static let maximumSenderNameLength = 64
     /// Sender name used when the caller gives none.
     public static let defaultSenderName = "agent"
+    /// Longest team field (kind, team folder, coalesce key), in characters.
+    public static let maximumTeamFieldLength = 1_024
 
     /// Returns the draft with its sender name trimmed and defaulted, or throws
     /// when it cannot be stored.
@@ -198,6 +257,15 @@ extension AgentMessageDraft {
         }
         guard !Self.containsForbiddenControlCharacter(draft.body, allowLineBreaks: true) else {
             throw AgentMessageValidationError.controlCharacterInBody
+        }
+        for field in [draft.kind, draft.team, draft.coalesceKey].compactMap({ $0 }) {
+            guard !field.isEmpty, field.count <= Self.maximumTeamFieldLength,
+                  !Self.containsForbiddenControlCharacter(field, allowLineBreaks: false) else {
+                throw AgentMessageValidationError.invalidTeamField
+            }
+        }
+        if let kind = draft.kind, !AgentMessageTeamKind.all.contains(kind) {
+            throw AgentMessageValidationError.invalidTeamField
         }
         let name = draft.senderName.trimmingCharacters(in: .whitespaces)
         if name.isEmpty {
