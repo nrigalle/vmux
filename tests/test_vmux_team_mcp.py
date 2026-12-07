@@ -419,14 +419,15 @@ class TeamMCPTest(unittest.TestCase):
         assert "ASKED LEAD-X: message m0001-00 queued (ask)" in asked, asked
 
     def test_open_refusals_are_the_open_verb(self):
-        """team_open refuses as `open` does: a missing brief, an unbuilt kind."""
+        """team_open refuses as `open` does: a missing brief, for each kind (unit 8)."""
         brief = {"name": "HELPER-1", "brief": "missing.md"}
         words = ["open", "HELPER-1", "--brief", "missing.md", "--kind"]
         missing = self.same("team_open", brief, [*words, "claude"])
         assert missing.endswith(REFUSED), missing
         codex = brief | {"kind": "codex"}
         kind = self.same("team_open", codex, [*words, "codex"])
-        assert "unit 8 of the team design" in kind, kind
+        assert kind.endswith(REFUSED), kind
+        assert "missing.md first" in kind, kind
 
     def test_stop_order_is_sent_with_its_kind(self):
         """A STOP keeps its kind on `send --kind stop` (unit 2): never a plain note."""

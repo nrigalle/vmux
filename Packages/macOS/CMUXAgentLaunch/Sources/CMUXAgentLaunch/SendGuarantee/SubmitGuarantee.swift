@@ -204,11 +204,13 @@ public enum SubmitPressPolicy {
 public enum PaneAgentKind: String, Equatable, Sendable {
     case claude
     case codex
+    /// Antigravity's CLI: its launcher `agy` execs the real binary, named `antigravity` (unit 8).
+    case agy
 }
 
 /// What the process table says about a pane's terminal (plan point 4).
 public enum PaneForeground: Equatable, Sendable {
-    /// A Claude or Codex process is in the terminal's foreground group.
+    /// A Claude, Codex or agy process is in the terminal's foreground group.
     case agent(PaneAgentKind)
     /// A program that carries the agent beyond this Mac or into a terminal of its own (ssh,
     /// tmux, screen, ...): only the app and the screen can tell.
@@ -292,13 +294,15 @@ public enum ForegroundAgentScan {
     /// Programs that carry what is typed to an agent this scan cannot see.
     static let transports: Set<String> = ["ssh", "mosh", "mosh-client", "autossh", "et", "tmux", "screen", "zellij", "docker", "kubectl", "lima", "limactl"]
 
-    /// Whether a command line is Claude Code or Codex: the program named `claude` or `codex`, or
-    /// a Claude version binary, or a Node script of either package.
+    /// Whether a command line is Claude Code, Codex or agy: the program named `claude`, `codex`,
+    /// `agy` or `antigravity` (agy's real binary, which its launcher execs), or a Claude version
+    /// binary, or a Node script of the Claude or Codex package.
     public static func agentKind(arguments: [String]) -> PaneAgentKind? {
         for word in arguments.prefix(2) {
             let name = (word as NSString).lastPathComponent
             if name == "claude" || word.contains("/claude/versions/") || word.contains("@anthropic-ai/claude-code") { return .claude }
             if name == "codex" || word.contains("@openai/codex") { return .codex }
+            if name == "antigravity" || name == "agy" { return .agy }
         }
         return nil
     }

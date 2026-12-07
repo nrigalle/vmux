@@ -310,6 +310,8 @@ def attach_failures(cli: str, home: Path, root: Path) -> list[str]:
     claude_want = json.dumps({"mcpServers": server}, separators=(",", ":"))
     command = f'mcp_servers.vmux_team.command="{cli}"'
     codex_want = ["-c", command, "-c", 'mcp_servers.vmux_team.args=["team","mcp"]']
+    # Unit 8: team_wait outlives Codex's default tool cut, so the server gets 660 s.
+    codex_want += ["-c", "mcp_servers.vmux_team.tool_timeout_sec=660"]
     quiet = {
         "CMUX_CLAUDE_SKIP_DEFAULTS": "1",
         "CMUX_CLAUDE_MANAGED_SETTINGS_FILE": str(home / "none.json"),

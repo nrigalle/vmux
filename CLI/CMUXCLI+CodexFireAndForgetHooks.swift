@@ -286,15 +286,22 @@ extension CMUXCLI {
     /// The hook-script directory path without creating it. An isolated hook store
     /// (`CMUX_AGENT_HOOK_STATE_DIR`, set by an isolated tagged build) keeps its scripts beside
     /// it, so that build never rewrites the user's `~/.cmux/hooks`; ordinary launches keep it.
+    /// Otherwise the home is the caller's absolute `HOME`, as for the Codex config folder
+    /// (`resolvedConfigDir`): Foundation's home folder ignores `HOME` on macOS, so a test or
+    /// a seat with its own HOME used to write the account's `~/.cmux/hooks` (team unit 8).
     static func codexHookScriptsURL(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+        homeDirectory: URL? = nil
     ) -> URL {
         if let state = environment["CMUX_AGENT_HOOK_STATE_DIR"], state.hasPrefix("/") {
             return URL(fileURLWithPath: state, isDirectory: true)
                 .appendingPathComponent("codex-hook-scripts", isDirectory: true)
         }
-        return homeDirectory
+        let callerHome = environment["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let home = homeDirectory
+            ?? callerHome.flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        return home
             .appendingPathComponent(".cmux", isDirectory: true)
             .appendingPathComponent("hooks", isDirectory: true)
     }

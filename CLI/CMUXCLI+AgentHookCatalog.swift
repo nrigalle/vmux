@@ -151,6 +151,12 @@ extension CMUXCLI {
                 .init(agentEvent: "turn-completion", cmuxSubcommand: "stop"),
                 .init(agentEvent: "Notification", cmuxSubcommand: "notification"),
                 .init(agentEvent: "SessionEnd", cmuxSubcommand: "session-end"),
+                // Team unit 8: these answer agy's model, so they run directly (stdout reaches agy):
+                // the team protocol at session start, pending orders before a model call, orders
+                // that came during a turn at its Stop. Each answers `{}` outside a team.
+                .init(agentEvent: "SessionStart", cmuxSubcommand: "team-context", delivery: .direct),
+                .init(agentEvent: "PreInvocation", cmuxSubcommand: "inbox-drain", delivery: .direct),
+                .init(agentEvent: "Stop", cmuxSubcommand: "inbox-stop", delivery: .direct),
             ],
             aliases: ["agy"],
             dispatch: .pinned(marker: "cmux-antigravity-hook-v2"),

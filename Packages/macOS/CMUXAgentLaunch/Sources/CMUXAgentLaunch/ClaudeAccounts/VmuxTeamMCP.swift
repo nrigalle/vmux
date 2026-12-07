@@ -20,7 +20,11 @@ public enum VmuxTeamMCP {
     /// Protocol versions this server speaks, newest first; `initialize` echoes the client's own
     /// when listed (stdio, newline-delimited JSON-RPC 2.0, tools only).
     public static let protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-    /// The longest `team_wait`, in seconds (DESIGN.md §1: `timeout_s <= 600`).
+    /// The longest `team_wait`, in seconds (DESIGN.md §1: `timeout_s <= 600`). Each client's own
+    /// cut of one tool call must be longer (unit 8, FOLLOWUPS): Codex's wrapper sets
+    /// `mcp_servers.vmux_team.tool_timeout_sec=660`; Claude Code ran a 90 s wait live (unit 6)
+    /// and its wrapper sets no cut; agy gets no team MCP server (only `agy mcp add`, which writes
+    /// the person's global config), so its seats run `cmux team wait` as a command.
     public static let waitCap = 600
     /// Budget of every descriptive text together, UTF-8 bytes (DESIGN.md §1).
     public static let descriptionBudget = 3_500

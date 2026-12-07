@@ -1,6 +1,7 @@
+import CMUXAgentLaunch
 import Foundation
 
-/// Agent inbox delivery through Claude, Codex, and Kiro hook protocols.
+/// Agent inbox delivery through Claude, Codex, Kiro and agy (Antigravity) hook protocols.
 extension CMUXCLI {
     // MARK: - Hooks
 
@@ -26,6 +27,7 @@ extension CMUXCLI {
         let headlessKey: String? = switch agent {
         case "claude": "CMUX_CLAUDE_HEADLESS"
         case "codex": "CMUX_CODEX_HEADLESS"
+        case "antigravity": "CMUX_ANTIGRAVITY_HEADLESS"
         default: nil
         }
         let headless = headlessKey.map { env[$0] == "1" } ?? (agent == "kiro" && kiroHookIsHeadlessOrNested())
@@ -64,9 +66,36 @@ extension CMUXCLI {
             break
         case ("claude", "inbox-wait"):
             runClaudeInboxWait(surfaceId: surfaceId, input: input, client: client, env: env)
+        case ("antigravity", "inbox-drain"):
+            // Team unit 8. agy's PreInvocation fires before every model call: pending messages
+            // ride the next one as an injected system message (each is claimed once); a lead's
+            // plan line (A1) rides only the first call of a turn.
+            let text = Self.agentInboxClaim(
+                surfaceId: surfaceId,
+                via: "agy.prompt-submit",
+                markDeliveredRead: false,
+                agentPID: nil,
+                client: client
+            )
+            let plan = VmuxTeamKind.agyFirstInvocation(input) ? Self.vmuxTeamLeadPlanLine() : nil
+            let joined = [plan, text.isEmpty ? nil : text].compactMap { $0 }.joined(separator: "\n\n")
+            print(joined.isEmpty ? "{}" : VmuxTeamKind.agyInject(joined) ?? "{}")
+        case ("antigravity", "inbox-stop"):
+            // agy's Stop: messages that came during the turn keep it going (`continue` with
+            // them as the reason) instead of leaving them for a nudge; earlier deliveries are
+            // read now that a turn took them.
+            let text = Self.agentInboxClaim(
+                surfaceId: surfaceId,
+                via: "agy.stop",
+                markDeliveredRead: true,
+                agentPID: nil,
+                client: client
+            )
+            print(text.isEmpty ? "{}" : VmuxTeamKind.agyContinue(text) ?? "{}")
         case (_, "inbox-drain"):
             // UserPromptSubmit: attach pending messages to the prompt the
-            // human just sent.
+            // human just sent. A Codex lead also gets its plan line here
+            // (A1; Claude gets it from its own team prompt hook).
             let text = Self.agentInboxClaim(
                 surfaceId: surfaceId,
                 via: "\(agent).prompt-submit",
@@ -74,7 +103,8 @@ extension CMUXCLI {
                 agentPID: nil,
                 client: client
             )
-            print(Self.agentInboxPromptSubmitOutput(text: text))
+            let plan = agent == "codex" ? Self.vmuxTeamLeadPlanLine() : nil
+            print(Self.agentInboxPromptSubmitOutput(text: [plan, text.isEmpty ? nil : text].compactMap { $0 }.joined(separator: "\n\n")))
         case ("codex", "inbox-stop"):
             // Codex Stop: continue the turn with pending messages instead of
             // going idle. Codex can't be woken once idle.

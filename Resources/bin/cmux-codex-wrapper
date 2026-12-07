@@ -716,9 +716,12 @@ cmux_codex_read_team_mcp_args() {
     cmux_codex_team_mcp_args=()
     cmux_team_mcp_wanted "$@" || return 1
     [[ "${CMUX_CODEX_HOOK_CMUX_BIN:-}" == /* && -x "$CMUX_CODEX_HOOK_CMUX_BIN" ]] || return 1
+    # team_wait blocks up to 600 s; Codex cuts an MCP tool call at tool_timeout_sec (60 s by
+    # default), so the team server gets 660 s (team unit 8, FOLLOWUPS team_wait timeout).
     cmux_codex_team_mcp_args=(
         -c "mcp_servers.vmux_team.command=\"$(cmux_computer_use_json_escape "$CMUX_CODEX_HOOK_CMUX_BIN")\""
         -c 'mcp_servers.vmux_team.args=["team","mcp"]'
+        -c 'mcp_servers.vmux_team.tool_timeout_sec=660'
     )
 }
 

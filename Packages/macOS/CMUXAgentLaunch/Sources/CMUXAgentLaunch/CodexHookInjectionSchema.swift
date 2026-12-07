@@ -14,7 +14,14 @@ public struct CodexHookInjectionSchema: Equatable, Sendable {
     /// sanitization on this shared value so a format change cannot update only
     /// one side of the boundary.
     public static let current = Self(events: [
-        .init(agentEvent: "SessionStart", cmuxSubcommand: "session-start", timeoutMs: AgentHookDeliveryPolicy.declaredTimeoutMilliseconds),
+        // Team unit 8: the SessionStart companion hands a team seat its protocol (a lead its
+        // plan and board) as Codex's developer context; `{}` in a pane of no team.
+        .init(
+            agentEvent: "SessionStart",
+            cmuxSubcommand: "session-start",
+            timeoutMs: AgentHookDeliveryPolicy.declaredTimeoutMilliseconds,
+            companion: .init(cmuxSubcommand: "team-context", timeoutMs: inboxHookTimeoutMilliseconds)
+        ),
         .init(
             agentEvent: "UserPromptSubmit",
             cmuxSubcommand: "prompt-submit",
@@ -59,6 +66,27 @@ public struct CodexHookInjectionSchema: Equatable, Sendable {
     /// arbitrary prefixes: hook config is user-controlled argv.
     static let recognized = [
         current,
+        // The generation before the team context companion on SessionStart (team unit 8).
+        Self(events: [
+            .init(agentEvent: "SessionStart", cmuxSubcommand: "session-start", timeoutMs: AgentHookDeliveryPolicy.declaredTimeoutMilliseconds),
+            .init(
+                agentEvent: "UserPromptSubmit",
+                cmuxSubcommand: "prompt-submit",
+                timeoutMs: AgentHookDeliveryPolicy.declaredTimeoutMilliseconds,
+                companion: .init(cmuxSubcommand: "inbox-drain", timeoutMs: inboxHookTimeoutMilliseconds)
+            ),
+            .init(
+                agentEvent: "Stop",
+                cmuxSubcommand: "stop",
+                timeoutMs: AgentHookDeliveryPolicy.declaredTimeoutMilliseconds,
+                companion: .init(cmuxSubcommand: "inbox-stop", timeoutMs: inboxHookTimeoutMilliseconds)
+            ),
+            .init(agentEvent: "PreToolUse", cmuxSubcommand: "pre-tool-use", timeoutMs: AgentHookDeliveryPolicy.declaredTimeoutMilliseconds),
+            .init(agentEvent: "PostToolUse", cmuxSubcommand: "post-tool-use", timeoutMs: AgentHookDeliveryPolicy.declaredTimeoutMilliseconds),
+            .init(agentEvent: "PermissionRequest", cmuxSubcommand: "notification", timeoutMs: 120000, delivery: .direct),
+            .init(agentEvent: "SubagentStart", cmuxSubcommand: "subagent-start", timeoutMs: AgentHookDeliveryPolicy.declaredTimeoutMilliseconds, delivery: .direct),
+            .init(agentEvent: "SubagentStop", cmuxSubcommand: "subagent-stop", timeoutMs: AgentHookDeliveryPolicy.declaredTimeoutMilliseconds, delivery: .direct),
+        ]),
         // The generation before the agent message companions on
         // UserPromptSubmit and Stop.
         Self(events: [

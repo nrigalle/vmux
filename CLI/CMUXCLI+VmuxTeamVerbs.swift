@@ -33,14 +33,19 @@ extension CMUXCLI {
     /// the team's lead (``VmuxTeamFolder/found(caller:stableSurfaceID:workspaceID:surfaceID:when:kind:)``);
     /// the seat is recorded with its kind, its parent (the caller, else the lead) and its
     /// automatic unit (named after it, checked by its parent), in one locked append; its stable
-    /// pane id gets a `by-pane` record. `--kind` takes only `claude` until unit 8 (an agy seat
-    /// comes from its role and is recorded as `agy`); `--cwd` sets the seat's working folder
-    /// (default: the team folder, or for a store team the caller's).
+    /// pane id gets a `by-pane` record. `--cwd` sets the seat's working folder (default: the
+    /// team folder, or for a store team the caller's).
+    ///
+    /// Kinds (unit 8): `--kind claude|codex|agy`, or a role's agent in `[models]`. Every kind
+    /// starts through its pane shim, gets the brief as its first prompt, its hooks (protocol,
+    /// orders, status) and the team MCP from its wrapper, and is confirmed by its own record and
+    /// transcript holding the brief (``vmuxTeamAwaitKind(_:surface:prompt:since:wait:)``). Only a
+    /// Claude seat takes a team account; a Codex or agy seat with no model runs its own default.
     func runVmuxTeamOpen(words: [String], args: [String], files: VmuxTeamFiles, client: SocketClient) throws {
         let env = ProcessInfo.processInfo.environment
-        guard let seat = words.first, VmuxLedger.isSeatName(seat) else { Self.vmuxTeamRefuse("open: usage cmux team open <SEAT> [--model <m> | --role <role>] [--brief <file>] [--kind claude] [--cwd <dir>]") }
-        let kind = optionValue(args, name: "--kind") ?? "claude"
-        guard kind == "claude" else { Self.vmuxTeamRefuse("open \(seat): --kind \(kind) is not built yet (unit 8 of the team design); claude seats only") }
+        guard let seat = words.first, VmuxLedger.isSeatName(seat) else { Self.vmuxTeamRefuse("open: usage cmux team open <SEAT> [--model <m> | --role <role>] [--brief <file>] [--kind claude|codex|agy] [--cwd <dir>]") }
+        let kindOption = optionValue(args, name: "--kind")
+        if let kindOption, !VmuxTeamKind.all.contains(kindOption) { Self.vmuxTeamRefuse("open \(seat): --kind \(kindOption) is not a seat kind: claude, codex or agy") }
         let cwd = FileManager.default.currentDirectoryPath
         let workdir = optionValue(args, name: "--cwd").map { (($0 as NSString).expandingTildeInPath as NSString).standardizingPath }.map { $0.hasPrefix("/") ? $0 : cwd + "/" + $0 }
             ?? (files.store.layout == .store ? cwd : nil)
@@ -50,15 +55,17 @@ extension CMUXCLI {
         }
         let role = optionValue(args, name: "--role") ?? VmuxLedger.none
         var chosen = optionValue(args, name: "--model")
-        // Claude seats by default; a role whose agent is agy (Antigravity) opens an agy seat.
-        var agent = "claude"
+        // Claude seats by default; `--kind`, or a role's agent, opens a Codex or agy seat.
+        var agent = kindOption ?? "claude"
         if chosen == nil, role != VmuxLedger.none {
             guard let (roleAgent, roleModel) = files.config.model(role: role) else { Self.vmuxTeamRefuse("open \(seat): role '\(role)' has no model in [models] of the team file") }
-            guard ["claude", "agy"].contains(roleAgent) else { Self.vmuxTeamRefuse("open \(seat): only claude and agy seats open here (role \(role) is \(roleAgent))") }
+            guard VmuxTeamKind.all.contains(roleAgent) else { Self.vmuxTeamRefuse("open \(seat): seats are claude, codex or agy (role \(role) is \(roleAgent))") }
+            if let kindOption, kindOption != roleAgent { Self.vmuxTeamRefuse("open \(seat): --kind \(kindOption) but role \(role) is \(roleAgent): give one of them") }
             agent = roleAgent
             chosen = roleModel
         }
-        let model = chosen ?? files.config.model(role: "default")?.model ?? "opus"
+        // A Claude seat always names its model; Codex and agy keep their own default when none is given.
+        let model: String? = chosen ?? (agent == "claude" ? files.config.model(role: "default")?.model ?? "opus" : nil)
         // The brief: --brief, else the seat's own BRIEF.md (store layout), else briefs/<SEAT>.md.
         let ownBrief = files.seatFolder(seat) + "/BRIEF.md"
         let brief = optionValue(args, name: "--brief").map { (($0 as NSString).expandingTildeInPath as NSString).standardizingPath }
@@ -69,10 +76,10 @@ extension CMUXCLI {
         guard !briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             Self.vmuxTeamRefuse("open \(seat): the brief \(brief) is empty: write the task in it first")
         }
-        let shimKey = agent == "agy" ? "CMUX_AGY_WRAPPER_SHIM" : "CMUX_CLAUDE_WRAPPER_SHIM"
+        let shimKey = VmuxTeamKind.shimVariable(agent) ?? "CMUX_CLAUDE_WRAPPER_SHIM"
         guard let shim = env[shimKey], FileManager.default.isExecutableFile(atPath: shim) else {
-            if agent == "agy" {
-                Self.vmuxTeamRefuse("open \(seat): no agy wrapper shim in this pane (CMUX_AGY_WRAPPER_SHIM): Vmux would not track the seat; run it from a Vmux pane")
+            if agent != "claude" {
+                Self.vmuxTeamRefuse("open \(seat): no \(agent) wrapper shim in this pane (\(shimKey)): Vmux would not track the seat; run it from a Vmux pane")
             }
             Self.vmuxTeamRefuse("open \(seat): no wrapper shim in this pane (CMUX_CLAUDE_WRAPPER_SHIM): the account rotation would not see the seat; run it from a Vmux pane")
         }
@@ -84,13 +91,14 @@ extension CMUXCLI {
         // Lead = the caller: a team with no configured lead gets the caller's pane as its lead
         // (a team that has one keeps it); a caller with no seat name reports to that lead.
         if files.config.lead == nil, let stable = env["CMUX_STABLE_SURFACE_ID"], VmuxTeamFolder.teamID(stableSurfaceID: stable) != nil {
+            // The lead's kind (unit 8): Claude, Codex or agy, from the wrapper that started it.
             let lead = try files.store.found(caller: parent == VmuxLedger.none ? nil : parent, stableSurfaceID: stable, workspaceID: env["CMUX_WORKSPACE_ID"] ?? VmuxLedger.none,
-                                             surfaceID: env["CMUX_SURFACE_ID"] ?? VmuxLedger.none, when: VmuxTeamSeats.stamp(), kind: env["CLAUDECODE"] == "1" ? "claude" : VmuxLedger.none)
+                                             surfaceID: env["CMUX_SURFACE_ID"] ?? VmuxLedger.none, when: VmuxTeamSeats.stamp(), kind: VmuxTeamKind.of(environment: env) ?? VmuxLedger.none)
             if parent == VmuxLedger.none { parent = lead }
         }
         let task = VmuxTeamFolder.task(fromBrief: briefText)
-        // The team account rule is Claude's; an agy seat runs on the person's Antigravity login.
-        let account = agent == "agy" ? nil : try vmuxTeamAccount(seat: seat, model: model, files: files)
+        // The team account rule is Claude's; Codex and agy seats run on the person's own logins.
+        let account = agent == "claude" ? try vmuxTeamAccount(seat: seat, model: model ?? "opus", files: files) : nil
         guard let workspace = try vmuxTeamWorkspace(args: args, files: files, client: client) else {
             Self.vmuxTeamRefuse("open \(seat): the team's workspace is not open (name \(files.config.name ?? "unset"))")
         }
@@ -116,33 +124,40 @@ extension CMUXCLI {
         let teamBin = files.folder + "/scripts/team-bin"
         let idleGate = files.config.idleGate || env["CMUX_TEAM_IDLE_GATE"] == "1"
         let teamBinPath = FileManager.default.fileExists(atPath: teamBin) ? teamBin : nil
-        let command = agent == "agy"
-            ? VmuxTeamLaunch.agyStartCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, agyPath: Self.vmuxTeamAgyPath(files: files), teamBin: teamBinPath, workdir: workdir)
-            : VmuxTeamLaunch.startCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, account: account, teamBin: teamBinPath, idleGate: idleGate, workdir: workdir)
+        let command: String
+        switch agent {
+        case "agy":
+            command = VmuxTeamLaunch.agyStartCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, agyPath: Self.vmuxTeamAgyPath(files: files), teamBin: teamBinPath, workdir: workdir)
+        case "codex":
+            command = VmuxTeamLaunch.codexStartCommand(folder: files.folder, seat: seat, model: model, prompt: prompt, teamBin: teamBinPath, workdir: workdir)
+        default:
+            command = VmuxTeamLaunch.startCommand(folder: files.folder, seat: seat, model: model ?? "opus", prompt: prompt, account: account, teamBin: teamBinPath, idleGate: idleGate, workdir: workdir)
+        }
         let launchedAt = Date().timeIntervalSince1970
         _ = try client.sendV2(method: "surface.respawn", params: ["workspace_id": workspace, "surface_id": surface, "command": command, "focus": false])
         let wait = Double(optionValue(args, name: "--timeout") ?? "") ?? Self.vmuxTeamLaunchWait
-        let confirmed = agent == "agy"
-            ? vmuxTeamAwaitAgy(surface: surface, prompt: prompt, since: launchedAt, wait: wait)
-            : Self.vmuxTeamAwaitBrief(surface: surface, prompt: prompt, since: launchedAt, wait: wait)
+        let confirmed = agent == "claude"
+            ? Self.vmuxTeamAwaitBrief(surface: surface, prompt: prompt, since: launchedAt, wait: wait)
+            : vmuxTeamAwaitKind(agent, surface: surface, prompt: prompt, since: launchedAt, wait: wait)
+        let recordedModel = model ?? VmuxLedger.none
         guard let record = confirmed else {
             // The pane may well run the seat's agent: record it, so it is listed, closable, and
             // never doubled by a second open; its mailbox stays unmarked (nothing proven read).
-            let live = agent == "agy" ? agySessionRecord(surfaceId: surface) : Self.claudeSessionRecord(surfaceId: surface)
+            let live = vmuxTeamKindRecord(agent, surfaceId: surface)
             var entry = VmuxTeamSeat(seat: seat, workspaceID: workspace, surfaceID: surface, surfaceRef: ref, stableSurfaceID: live?.stableSurfaceId ?? VmuxLedger.none,
-                                     role: role, model: model, account: account?.id ?? VmuxLedger.none, session: live?.sessionId ?? VmuxLedger.none, openedAt: VmuxTeamSeats.stamp())
+                                     role: role, model: recordedModel, account: account?.id ?? VmuxLedger.none, session: live?.sessionId ?? VmuxLedger.none, openedAt: VmuxTeamSeats.stamp())
             entry.parent = parent
             entry.kind = agent
             let unit = Self.vmuxTeamRegisterSeat(&entry, task: task, files: files)
             Self.vmuxTeamKeepWorkdir(workdir, seat: seat, files: files)
-            let source = agent == "agy" ? "agy's prompt history" : "its transcript"
+            let source = ["agy": "agy's session transcript", "codex": "its Codex rollout"][agent] ?? "its transcript"
             print("NOT CONFIRMED \(seat) on \(ref): \(source) does not hold the brief after the wait; recorded as open, \(unit) (close it with cmux team close \(seat) once looked at)")
             Darwin.exit(1)
         }
-        let process = agent == "agy" ? nil : Self.claudeSessionProcess(record)
-        let real = agent == "agy" ? VmuxLedger.none : process?.environment?[ClaudeAccountStore.chosenVariable] ?? account?.id ?? "-"
+        let process = agent == "claude" ? Self.claudeSessionProcess(record) : nil
+        let real = agent == "claude" ? process?.environment?[ClaudeAccountStore.chosenVariable] ?? account?.id ?? "-" : VmuxLedger.none
         var entry = VmuxTeamSeat(seat: seat, workspaceID: record.workspaceId, surfaceID: record.surfaceId, surfaceRef: ref, stableSurfaceID: record.stableSurfaceId ?? VmuxLedger.none,
-                                 role: role, model: model, account: real, session: record.sessionId, openedAt: VmuxTeamSeats.stamp())
+                                 role: role, model: recordedModel, account: real, session: record.sessionId, openedAt: VmuxTeamSeats.stamp())
         entry.parent = parent
         entry.kind = agent
         // The mailbox starts delivered: the brief already went in as the first message.
@@ -150,7 +165,7 @@ extension CMUXCLI {
         let unit = Self.vmuxTeamRegisterSeat(&entry, task: task, files: files)
         Self.vmuxTeamKeepWorkdir(workdir, seat: seat, files: files)
         let repicked = account.map { $0.id != real } == true ? ", the rotation repicked \(account?.id ?? "-") to \(real)" : ""
-        print("OPENED \(seat) on \(ref) (\(agent) \(model), account \(real), session \(record.sessionId)\(repicked)); parent \(parent), \(unit); team \(files.folder)")
+        print("OPENED \(seat) on \(ref) (\(agent) \(model ?? "default model"), account \(real), session \(record.sessionId)\(repicked)); parent \(parent), \(unit); team \(files.folder)")
     }
 
     /// The real agy named by the team file (`[terminal] agy_bin`), when it is an executable: Vmux's
@@ -161,31 +176,78 @@ extension CMUXCLI {
         return FileManager.default.isExecutableFile(atPath: path) ? path : nil
     }
 
-    /// The newest record of a pane in the antigravity hook store (Vmux's agy hooks write it at
-    /// SessionStart and on each prompt and stop), or nil. One locked read of the store.
-    func agySessionRecord(surfaceId: String) -> ClaudeHookSessionRecord? {
+    /// Every record of one kind's hook store (Vmux's hooks of that agent write them at session
+    /// start and on each prompt and stop); empty for an unknown kind. One locked read.
+    func vmuxTeamKindRecords(_ kind: String) -> [ClaudeHookSessionRecord] {
         let env = ProcessInfo.processInfo.environment
-        let path = agentHookStatePath(sessionStoreSuffix: "antigravity", env: env)
+        guard let suffix = VmuxTeamKind.hookStore(kind) else { return [] }
+        if kind == "claude" { return (try? ClaudeHookSessionStore().withLockedState(persist: false) { Array($0.sessions.values) }) ?? [] }
+        let path = agentHookStatePath(sessionStoreSuffix: suffix, env: env)
         let store = ClaudeHookSessionStore(processEnv: env.merging(["CMUX_CLAUDE_HOOK_STATE_PATH": path], uniquingKeysWith: { _, new in new }))
-        let sessions = (try? store.withLockedState(persist: false) { Array($0.sessions.values) }) ?? []
-        return sessions.filter { $0.surfaceId.caseInsensitiveCompare(surfaceId) == .orderedSame }.max { $0.updatedAt < $1.updatedAt }
+        return (try? store.withLockedState(persist: false) { Array($0.sessions.values) }) ?? []
     }
 
-    /// Waits for agy in the pane: its hook record and the brief in agy's prompt history, written
-    /// since the launch (agy keeps no per-session transcript the CLI reads); the record, or nil
-    /// after `wait` seconds. Polls every 0.5 s; each poll reads at most 256 KiB of the history.
-    func vmuxTeamAwaitAgy(surface: String, prompt: String, since: Double, wait: Double) -> ClaudeHookSessionRecord? {
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        let history = VmuxTeamLaunch.agyHistoryPath(home: home)
+    /// The newest record of a pane in its kind's hook store, or nil (Claude: a live one only).
+    func vmuxTeamKindRecord(_ kind: String, surfaceId: String) -> ClaudeHookSessionRecord? {
+        if kind == "claude" { return Self.claudeSessionRecord(surfaceId: surfaceId) }
+        return vmuxTeamKindRecords(kind).filter { $0.surfaceId.caseInsensitiveCompare(surfaceId) == .orderedSame }.max { $0.updatedAt < $1.updatedAt }
+    }
+
+    /// Waits for a Codex or agy seat in the pane (unit 8): its kind's hook record whose own
+    /// transcript holds the brief as a prompt taken since the launch (agy: a USER_INPUT step of
+    /// its session transcript, integrate-3b F1, since agy 1.5.24 keeps no `-i` prompt in its
+    /// history; Codex: a user message of its rollout). The record, or nil after `wait` seconds.
+    /// Polls every 0.5 s; each poll reads at most 512 KiB of the transcript's end.
+    func vmuxTeamAwaitKind(_ kind: String, surface: String, prompt: String, since: Double, wait: Double) -> ClaudeHookSessionRecord? {
         let deadline = Date().addingTimeInterval(wait)
         repeat {
-            if let record = agySessionRecord(surfaceId: surface),
-               VmuxTeamLaunch.agyHistoryHolds(prompt: prompt, since: since, lines: ClaudeUsageReader.tailLines(ofFileAt: history, maxBytes: 262_144)) {
-                return record
+            if let record = vmuxTeamKindRecord(kind, surfaceId: surface), let transcript = record.transcriptPath {
+                let lines = ClaudeUsageReader.tailLines(ofFileAt: (transcript as NSString).expandingTildeInPath, maxBytes: 524_288)
+                let holds = kind == "agy"
+                    ? VmuxTeamKind.agyTranscriptHolds(prompt: prompt, since: since, lines: lines)
+                    : VmuxTeamKind.codexRolloutHolds(prompt: prompt, since: since, lines: lines)
+                if holds { return record }
             }
             Thread.sleep(forTimeInterval: 0.5)
         } while Date() < deadline
         return nil
+    }
+
+    /// Whether a hook record's process still runs (same pid, same start time).
+    static func vmuxTeamRecordLives(_ record: ClaudeHookSessionRecord) -> Bool {
+        ClaudeAccountProcessIdentity.failedProcessPID(
+            recordPID: record.pid.map { Int32($0) }, recordStartSeconds: record.pidStartSeconds,
+            eventPID: nil, startSeconds: ClaudeAccountProcessIdentity.startSeconds(of:)
+        ) != nil
+    }
+
+    /// What each Codex or agy seat is doing, from its own kind's hook record, in the words of
+    /// `system.agent_status` (`working`, `done`, `needs-you`), with the record's transcript.
+    /// Hooks decide for these kinds (unit 8): the app's status kept a Codex seat `working` for
+    /// five minutes after its Stop hook ended the turn (live run 3, 7 Dec 2026). A Claude seat,
+    /// a pane with no live record of its kind, or a lifecycle the record does not name is left
+    /// out, so the caller keeps the app's word. One locked read per kind store: O(records + seats).
+    func vmuxTeamHookStates(_ seats: [VmuxTeamSeat]) -> [String: (state: String, transcript: String?)] {
+        var states: [String: (state: String, transcript: String?)] = [:]
+        for kind in Set(seats.map(\.kind)) where kind != "claude" && VmuxTeamKind.all.contains(kind) {
+            var newest: [String: ClaudeHookSessionRecord] = [:]
+            for record in vmuxTeamKindRecords(kind) {
+                let pane = record.surfaceId.uppercased()
+                if newest[pane].map({ $0.updatedAt < record.updatedAt }) ?? true { newest[pane] = record }
+            }
+            for seat in seats where seat.kind == kind {
+                guard let record = newest[Self.vmuxTeamTarget(seat).surface.uppercased()], Self.vmuxTeamRecordLives(record) else { continue }
+                let word: String?
+                switch record.agentLifecycle {
+                case .running?, .backgroundWorkPending?: word = "working"
+                case .idle?: word = "done"
+                case .needsInput?: word = "needs-you"
+                default: word = nil
+                }
+                if let word { states[seat.seat] = (word, record.transcriptPath) }
+            }
+        }
+        return states
     }
 
     /// Records an opened seat in one locked append: its automatic unit when it can have one
@@ -367,7 +429,8 @@ extension CMUXCLI {
     /// seat is not working. A child already idle when the wait starts is no news (TEAM-REVIEW
     /// finding 3); what each child was when the caller's last wait ended is kept in
     /// `state/wait-seen/<caller>`, so a child that ended between two waits is news at once. The
-    /// timeout is a check-in: CHECK-IN with every child's state, exit 3. One app read a second.
+    /// timeout is a check-in: CHECK-IN with every child's state, exit 3. One app read a second;
+    /// a Codex or agy child's state comes from its hook record (``vmuxTeamHookStates(_:)``).
     func runVmuxTeamWait(args: [String], files: VmuxTeamFiles, client: SocketClient) throws {
         let caller = Self.vmuxTeamClaimedSeat(files)
         let mode = optionValue(args, name: "--children") ?? "any"
@@ -398,9 +461,11 @@ extension CMUXCLI {
             fflush(stdout)
             Darwin.exit(code)
         }
+        let childSeats = children.compactMap { seats[$0] }
         repeat {
             let app = Self.vmuxTeamAppStates(client: client)
-            now = Dictionary(uniqueKeysWithValues: children.map { ($0, app[surfaces[$0]!] ?? "stopped") })
+            let hooks = vmuxTeamHookStates(childSeats)
+            now = Dictionary(uniqueKeysWithValues: children.map { ($0, hooks[$0]?.state ?? app[surfaces[$0]!] ?? "stopped") })
             switch mode {
             case "any":
                 if let seat = children.first(where: { now[$0] != "working" && before[$0] == "working" }) { finish("NEWS \(seat) \(now[seat]!)", 0) }
@@ -628,7 +693,8 @@ extension CMUXCLI {
     /// `silent`, `idle`, `blocked`, `stopped`, `free`) and why. `cmux team ls [--json]` prints the
     /// same as one status record per seat: state, since, classifiedBy, parent, unit, pane, model
     /// and account, null when unknown. From the app's agent state (the Herdr status projection),
-    /// the transcript's age and the open units. O(seats + units).
+    /// for a Codex or agy seat its own hook record (``vmuxTeamHookStates(_:)``), the transcript's
+    /// age and the open units. O(seats + units).
     func runVmuxTeamIdle(args: [String], files: VmuxTeamFiles, client: SocketClient, json: Bool = false) throws {
         let records = try vmuxTeamRecords(args: args, files: files, client: client)
         if json {
@@ -675,13 +741,17 @@ extension CMUXCLI {
         let (_, ledger) = try Self.vmuxTeamLedger(files)
         let now = Date().timeIntervalSince1970
         var records: [[String: Any]] = []
-        for (name, seat) in Self.vmuxTeamSeats(files).sorted(by: { $0.key < $1.key }) {
+        let seats = Self.vmuxTeamSeats(files)
+        // Codex and agy seats: state and transcript from their own hook record (unit 8).
+        let hooks = vmuxTeamHookStates(Array(seats.values))
+        for (name, seat) in seats.sorted(by: { $0.key < $1.key }) {
             let surface = Self.vmuxTeamTarget(seat).surface
-            let written = Self.claudeTranscriptPath(surfaceId: surface)
+            let hook = hooks[name]
+            let written = (hook.map { $0.transcript.map { ($0 as NSString).expandingTildeInPath } } ?? Self.claudeTranscriptPath(surfaceId: surface))
                 .flatMap { (try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date }
             let owes = ledger.openUnits.filter { ledger.waitsOn($0).contains(name) }.map(\.name)
             let builds = ledger.openUnits.filter { $0.builder == name }.map(\.name)
-            let app = states[surface.uppercased()]
+            let app = hook.map { (state: $0.state, source: Optional("hook")) } ?? states[surface.uppercased()]
             let verdict = VmuxTeamSeats.verdict(.init(state: app?.state, quietSeconds: written.map { now - $0.timeIntervalSince1970 }, owes: owes), silentAfter: minutes * 60)
             let classifiedBy: String? = verdict.word == "silent" ? "transcript" : app?.source
             let unit = (owes + builds).first

@@ -49,7 +49,7 @@ extension CMUXCLI {
         let lead = snapshot.lead
         let probe = lead.flatMap { $0.stableSurfaceID == VmuxLedger.none && $0.surfaceID == VmuxLedger.none ? nil : Self.vmuxTeamPaneProbe($0, client: client) }
         let record = stable.flatMap { VmuxTeamFolder.paneRecord(root: root, stableSurfaceID: $0) }
-        if let refusal = VmuxTeamLifecycle.adoptRefusal(lead: lead, configuredLead: files.config.lead, probe: probe, agent: lead.flatMap(Self.vmuxTeamLiveAgent),
+        if let refusal = VmuxTeamLifecycle.adoptRefusal(lead: lead, configuredLead: files.config.lead, probe: probe, agent: lead.flatMap(vmuxTeamLiveAgent),
                                                         callerStable: stable, callerSeat: record.map { ($0.seat, $0.teamID) }) {
             Self.vmuxTeamRefuse(refusal)
         }
@@ -60,7 +60,7 @@ extension CMUXCLI {
         row.surfaceRef = VmuxLedger.none
         row.stableSurfaceID = stable.uppercased()
         row.session = VmuxLedger.none
-        row.kind = env["CLAUDECODE"] == "1" ? "claude" : VmuxLedger.none
+        row.kind = VmuxTeamKind.of(environment: env) ?? VmuxLedger.none
         let when = VmuxTeamSeats.stamp()
         row.openedAt = when
         let after = try files.store.update { _ in VmuxTeamFolder.Rows(seats: [row.row(event: "lead", when: when)]) }
@@ -98,14 +98,26 @@ extension CMUXCLI {
         vmuxTeamRefuse("adopt: several teams were led from this workspace; name one: cmux team adopt <team id> (\(listed))")
     }
 
-    /// The lead's agent running in its pane (a live Claude session of its stable or runtime
-    /// pane id, its process alive), nil when none runs.
-    static func vmuxTeamLiveAgent(_ lead: VmuxTeamSeat) -> VmuxTeamLifecycle.LiveAgent? {
-        let record = liveClaudeSessionRecords().first { record in
+    /// The lead's agent running in its pane: a session of its stable or runtime pane id whose
+    /// process is alive, in the hook store of the lead's kind first, then of every other kind
+    /// (unit 8: a Codex or agy lead is alive too; a lead row of a person's terminal has no kind).
+    /// Nil when none runs. One locked read per kind store.
+    func vmuxTeamLiveAgent(_ lead: VmuxTeamSeat) -> VmuxTeamLifecycle.LiveAgent? {
+        let inPane: (ClaudeHookSessionRecord) -> Bool = { record in
             (lead.stableSurfaceID != VmuxLedger.none && record.stableSurfaceId?.caseInsensitiveCompare(lead.stableSurfaceID) == .orderedSame)
                 || (lead.surfaceID != VmuxLedger.none && record.surfaceId.caseInsensitiveCompare(lead.surfaceID) == .orderedSame)
         }
-        return record.map { VmuxTeamLifecycle.LiveAgent(session: $0.sessionId, pid: claudeSessionProcess($0)?.pid ?? 0) }
+        let kinds = [lead.kind].filter(VmuxTeamKind.all.contains) + VmuxTeamKind.all.filter { $0 != lead.kind }
+        for kind in kinds {
+            if kind == "claude", let record = Self.liveClaudeSessionRecords().first(where: inPane) {
+                return VmuxTeamLifecycle.LiveAgent(session: record.sessionId, pid: Self.claudeSessionProcess(record)?.pid ?? 0)
+            }
+            if kind != "claude", let record = vmuxTeamKindRecords(kind).filter(inPane).max(by: { $0.updatedAt < $1.updatedAt }),
+               Self.vmuxTeamRecordLives(record) {
+                return VmuxTeamLifecycle.LiveAgent(session: record.sessionId, pid: Int32(record.pid ?? 0))
+            }
+        }
+        return nil
     }
 
     /// `cmux team revive <SEAT> [--brief <file>]`: reopens a seat whose pane is gone, on its
@@ -141,7 +153,9 @@ extension CMUXCLI {
             throw CLIError(message: "cmux team revive: cannot close \(seat) in the registry \(files.registry)")
         }
         print("REVIVING \(seat) on unit \(unit): its pane was gone; closed in the registry, opening again with \(revive)")
-        var openArgs = ["--brief", revive, "--model", row.model, "--kind", row.kind]
+        // A Codex or agy seat opened on its own default model records none (unit 8): keep it so.
+        var openArgs = ["--brief", revive, "--kind", VmuxTeamKind.all.contains(row.kind) ? row.kind : "claude"]
+        if row.model != VmuxLedger.none { openArgs += ["--model", row.model] }
         if let workdir = try? String(contentsOfFile: Self.vmuxTeamWorkdirFile(seat, files: files), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !workdir.isEmpty {
             openArgs += ["--cwd", workdir]
         }

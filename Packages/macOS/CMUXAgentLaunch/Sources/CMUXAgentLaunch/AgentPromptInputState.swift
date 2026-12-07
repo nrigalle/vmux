@@ -39,8 +39,9 @@ public struct AgentPromptScreenSpan: Equatable, Sendable {
     }
 }
 
-/// Recognizes the input areas of Claude Code and Codex on a terminal screen.
+/// Recognizes the input areas of Claude Code, Codex and agy on a terminal screen.
 ///
+/// - agy draws `>` between two rules above its footer (see `agyComposer`).
 /// - Claude Code draws its input row as `❯` followed by a no-break space,
 ///   between two `─` rules; past prompts in the transcript use a plain space,
 ///   so the input row is the one with the no-break space.
@@ -78,6 +79,7 @@ extension AgentPromptInputState {
 
     private static func detect(rows: [[AgentPromptScreenSpan]]) -> AgentPromptInputState {
         let plainRows = rows.map(plainText)
+        if let agy = agyComposer(rows: rows, plainRows: plainRows) { return agy }
         let promptRow = plainRows.lastIndex(where: { promptPrefix(in: $0) != nil })
 
         let hintSearchStart = promptRow.map { $0 + 1 } ?? 0
@@ -109,6 +111,49 @@ extension AgentPromptInputState {
         }
         let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{00A0}\u{2502}")))
         return trimmed.isEmpty ? .empty : .draft(trimmed)
+    }
+
+    // MARK: - agy (Antigravity CLI 1.5.24, team unit 8)
+
+    /// agy's status at the foot of its screen: mode, model, effort (`auto · Gemini 4 Neon · low`),
+    /// after `? for shortcuts` when idle and empty, after `esc to cancel` while a turn runs, alone
+    /// while a draft is typed (screens saved by the AGY-SEAT seat, 6 Dec 2026).
+    private static let agyFooter = try? NSRegularExpression(pattern: #"^(?:(?:\? for shortcuts|esc to cancel)\s+)?[a-z-]+ · [^·]+ · [a-z]+$"#)
+    /// agy's first-start hint in an empty composer: `> Auto mode: ... (shift+tab to cycle)`.
+    private static let agyPlaceholder = try? NSRegularExpression(pattern: #"^[A-Z][a-z]+(?: [a-z]+)? mode: .+\(shift\+tab to cycle\)$"#)
+
+    /// agy's composer: the screen ends with a rule, `>` then the draft, a rule, and agy's
+    /// footer. A draft may wrap over several rows; the text after `> ` on the first row and the
+    /// rows below it up to the rule is the draft (faint text is a placeholder). The first-start
+    /// hint counts as empty while the footer offers `? for shortcuts` (it is gone once anything
+    /// is typed). The footer's `esc to cancel` is agy's busy mark, not a dialog. Nil when the
+    /// screen does not end that way, so Claude and Codex screens are read as before. O(rows).
+    private static func agyComposer(rows: [[AgentPromptScreenSpan]], plainRows: [String]) -> AgentPromptInputState? {
+        let filled = plainRows.indices.filter { !plainRows[$0].trimmingCharacters(in: .whitespaces).isEmpty }
+        guard filled.count >= 4, let footer = filled.last else { return nil }
+        let footerText = plainRows[footer].trimmingCharacters(in: .whitespaces)
+        guard matches(agyFooter, footerText) else { return nil }
+        let lower = filled[filled.count - 2]
+        guard lower == footer - 1, isRule(plainRows[lower].trimmingCharacters(in: .whitespaces)) else { return nil }
+        // The box's top rule: the nearest rule above the bottom one, with the input rows between.
+        guard let upper = filled[..<(filled.count - 2)].last(where: { isRule(plainRows[$0].trimmingCharacters(in: .whitespaces)) }),
+              upper + 1 < lower else { return nil }
+        let first = plainRows[upper + 1].trimmingCharacters(in: .whitespaces)
+        guard first == ">" || first.hasPrefix("> ") else { return nil }
+        var typed = String(cellsAfterPrompt(">", in: cells(rows[upper + 1])).filter { !$0.faint }.map(\.character))
+        for index in (upper + 2)..<lower {
+            typed += "\n" + String(cells(rows[index]).filter { !$0.faint }.map(\.character))
+        }
+        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .empty }
+        if footerText.hasPrefix("? for shortcuts"), matches(agyPlaceholder, trimmed) { return .empty }
+        return .draft(trimmed)
+    }
+
+    /// Whether the whole text matches the pattern; false when the pattern failed to compile.
+    private static func matches(_ pattern: NSRegularExpression?, _ text: String) -> Bool {
+        guard let pattern else { return false }
+        return pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
     // MARK: - Private

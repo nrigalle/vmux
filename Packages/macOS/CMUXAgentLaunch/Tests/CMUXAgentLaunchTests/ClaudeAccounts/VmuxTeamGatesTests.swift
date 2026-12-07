@@ -148,7 +148,9 @@ struct VmuxTeamGatesTests {
         }
         #expect(closer("LEAD", true, "B") == "B was opened by A, not by LEAD: only A's pane closes it, or LEAD's once A is closed")
         #expect(closer("B", true, "B")?.hasPrefix("B was opened by A, not by B") == true)
-        #expect(closer("A", false, "B") == "TEAM_SEAT=A is not proven: this command does not run in a pane registered to A or titled A")
+        // Unit 8 (integrate-3b F3): the refusal also says that leads are agent panes.
+        #expect(closer("A", false, "B") == "TEAM_SEAT=A is not proven: this command does not run in a pane registered to A or titled A"
+            + ". Leads and seats are agent panes (Claude, Codex or agy): run it from the agent in A's pane, not from a bare shell")
         #expect(closer("A", true, "B") == nil)
         #expect(closer("LEAD", true, "O") == nil, "the opener GONE is no longer open: the lead closes its seats")
         #expect(closer("A", true, "O")?.hasPrefix("O was opened by GONE, not by A") == true)

@@ -62,20 +62,65 @@ public enum VmuxTeamLaunch {
     /// stop the launch; the brief is the first prompt (`-i`, agy stays interactive). `workdir`,
     /// as for a Claude seat (`--cwd`, or a store team's default), is where agy runs; it is
     /// trusted too, since agy asks about the folder it runs in.
-    public static func agyInnerCommand(folder: String, seat: String, model: String, prompt: String, agyPath: String?, teamBin: String?, workdir: String? = nil) -> String {
+    /// `model` nil: agy's own default model (`team open --kind agy` with no `--model`).
+    public static func agyInnerCommand(folder: String, seat: String, model: String?, prompt: String, agyPath: String?, teamBin: String?, workdir: String? = nil) -> String {
         let quote = ClaudeAccountStore.shellQuote
         var text = "cd \(quote(workdir ?? folder)) || exit 1; "
         text += "export TEAM_SEAT=\(quote(seat)) VMUX_TEAM_FOLDER=\(quote(folder)); "
         if let agyPath { text += "export CMUX_CUSTOM_ANTIGRAVITY_PATH=\(quote(agyPath)); " }
         if let teamBin { text += "export PATH=\(quote(teamBin))\":$PATH\"; " }
-        text += #"exec "${CMUX_AGY_WRAPPER_SHIM:?no agy wrapper shim in this pane}" --model "#
+        text += #"exec "${CMUX_AGY_WRAPPER_SHIM:?no agy wrapper shim in this pane}""#
+        if let model { text += " --model " + quote(model) }
         let trust = agyTrust(folders: [workdir ?? folder, folder])
-        return text + quote(model) + " --dangerously-skip-permissions --settings " + quote(trust) + " -i " + quote(prompt)
+        return text + " --dangerously-skip-permissions --settings " + quote(trust) + " -i " + quote(prompt)
     }
 
     /// The full `surface.respawn` command of an agy seat (see ``agyInnerCommand(folder:seat:model:prompt:agyPath:teamBin:workdir:)``).
-    public static func agyStartCommand(folder: String, seat: String, model: String, prompt: String, agyPath: String?, teamBin: String?, workdir: String? = nil) -> String {
+    public static func agyStartCommand(folder: String, seat: String, model: String?, prompt: String, agyPath: String?, teamBin: String?, workdir: String? = nil) -> String {
         launch(agyInnerCommand(folder: folder, seat: seat, model: model, prompt: prompt, agyPath: agyPath, teamBin: teamBin, workdir: workdir))
+    }
+
+    // MARK: Codex seats (team unit 8)
+
+    /// The POSIX text that starts a Codex seat: like an agy seat, through the pane's Codex shim
+    /// `$CMUX_CODEX_WRAPPER_SHIM` (Vmux's Codex wrapper injects its hooks, the team MCP server
+    /// and records the launch), with no Claude account. No sandbox and no approval prompts
+    /// (`--dangerously-bypass-approvals-and-sandbox`, the owner's rule for his agents). Session
+    /// only, nothing saved: the work folder and the team folder are trusted (`projects.<dir>.
+    /// trust_level`), so Codex's trust screen does not stop the launch, and the update check is
+    /// off (its "Update now" menu took an Enter as an install in a live check, 7 Dec 2026). The
+    /// brief is Codex's first prompt. `model` nil keeps the person's Codex default.
+    public static func codexInnerCommand(folder: String, seat: String, model: String?, prompt: String, teamBin: String?, workdir: String? = nil) -> String {
+        let quote = ClaudeAccountStore.shellQuote
+        var text = "cd \(quote(workdir ?? folder)) || exit 1; "
+        text += "export TEAM_SEAT=\(quote(seat)) VMUX_TEAM_FOLDER=\(quote(folder)); "
+        if let teamBin { text += "export PATH=\(quote(teamBin))\":$PATH\"; " }
+        text += #"exec "${CMUX_CODEX_WRAPPER_SHIM:?no codex wrapper shim in this pane}""#
+        if let model { text += " --model " + quote(model) }
+        text += " --dangerously-bypass-approvals-and-sandbox -c check_for_update_on_startup=false"
+        for directory in unique([workdir ?? folder, folder]) {
+            text += " -c " + quote(codexTrust(directory))
+        }
+        return text + " " + quote(prompt)
+    }
+
+    /// The full `surface.respawn` command of a Codex seat (see ``codexInnerCommand(folder:seat:model:prompt:teamBin:workdir:)``).
+    public static func codexStartCommand(folder: String, seat: String, model: String?, prompt: String, teamBin: String?, workdir: String? = nil) -> String {
+        launch(codexInnerCommand(folder: folder, seat: seat, model: model, prompt: prompt, teamBin: teamBin, workdir: workdir))
+    }
+
+    /// One Codex `-c` override that trusts a folder for this session: `projects."<dir>".trust_level="trusted"`,
+    /// the folder as a TOML basic string (backslash and quote escaped).
+    static func codexTrust(_ directory: String) -> String {
+        let key = directory.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return "projects.\"\(key)\".trust_level=\"trusted\""
+    }
+
+    /// The folders in order, each once.
+    static func unique(_ folders: [String]) -> [String] {
+        var seen: [String] = []
+        for folder in folders where !seen.contains(folder) { seen.append(folder) }
+        return seen
     }
 
     /// agy's session-only settings that trust the given folders, each once in order:

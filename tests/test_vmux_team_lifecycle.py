@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import json
+import time
 import tempfile
 import unittest
 import threading
@@ -346,6 +347,44 @@ class LifecycleTest(unittest.TestCase):
         self.answers["surface.input_state"] = None
         adopted = self.cli("adopt", LEAD_PANE, team=[], extra=mine)
         assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+
+    def adopt_waits_for_a_running_lead(self, kind: str, store: str) -> None:
+        """Adopt is refused while the lead's `kind` session runs, then takes over.
+
+        The live session is a record of the lead's pane in the kind's hook store
+        (`<store>-hook-sessions.json`) whose process runs; build-5 judged a lead alive
+        by a Claude session only, so a running Codex or agy lead was taken over.
+        """
+        team = self.store_team(kind)
+        before = self.read("seats.tsv", root=team)
+        hooks = self.tmp / "agent-hooks"
+        hooks.mkdir()
+        mine = {"CMUX_STABLE_SURFACE_ID": NEW_PANE, "CMUX_SURFACE_ID": CHILD_C}
+        mine |= {"CMUX_WORKSPACE_ID": WORKSPACE}
+        mine |= {"CMUX_AGENT_HOOK_STATE_DIR": str(hooks)}
+        with subprocess.Popen(["/bin/sleep", "60"]) as lead:
+            record = {"sessionId": "s-lead", "workspaceId": WORKSPACE, "pid": lead.pid}
+            record |= {"surfaceId": SURFACE, "stableSurfaceId": LEAD_PANE}
+            # The store prunes records past its age limit on read: they are of now.
+            record |= {"startedAt": time.time(), "updatedAt": time.time()}
+            sessions = json.dumps({"version": 1, "sessions": {"s-lead": record}})
+            path = hooks / f"{store}-hook-sessions.json"
+            _ = path.write_text(sessions, encoding="utf-8")
+            alive = self.cli("adopt", LEAD_PANE, team=[], extra=mine)
+            lead.kill()
+        assert alive.returncode == REFUSED, alive.stdout + alive.stderr
+        assert "agent still runs in its pane (session s-lead" in alive.stderr
+        assert self.read("seats.tsv", root=team) == before
+        adopted = self.cli("adopt", LEAD_PANE, team=[], extra=mine)
+        assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+
+    def test_adopt_waits_for_a_running_codex_lead(self) -> None:
+        """A Codex lead is alive while its Codex runs (unit 8)."""
+        self.adopt_waits_for_a_running_lead("codex", "codex")
+
+    def test_adopt_waits_for_a_running_agy_lead(self) -> None:
+        """An agy lead is alive while its agy runs (unit 8)."""
+        self.adopt_waits_for_a_running_lead("agy", "antigravity")
 
 
 if __name__ == "__main__":

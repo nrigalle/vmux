@@ -347,7 +347,9 @@ extension VmuxTeamSeats {
                                      unproven: String? = nil) -> String? {
         guard let caller, !caller.isEmpty, let opener = seats[seat]?.parent, opener != VmuxLedger.none else { return nil }
         guard proven else {
+            // integrate-3b F3: a lead typing in a bare shell fails here by design; say so.
             return "TEAM_SEAT=\(caller) is not proven: \(unproven ?? "this command does not run in a pane registered to \(caller) or titled \(caller)")"
+                + ". Leads and seats are agent panes (Claude, Codex or agy): run it from the agent in \(caller)'s pane, not from a bare shell"
         }
         if caller == opener || (caller == lead && seats[opener] == nil) { return nil }
         let orphan = lead.map { $0 == opener ? "" : ", or \($0)'s once \(opener) is closed" } ?? ""

@@ -21,6 +21,27 @@ extension CMUXCLI {
         fflush(stdout)
     }
 
+    /// `cmux hooks codex|antigravity team-context` (unit 8): Codex's SessionStart companion and
+    /// agy's SessionStart hook. The same answer as `team hook context`, in the agent's own hook
+    /// form (``VmuxTeamKind/hookAnswer(_:kind:)``): `{}` for a pane in no team or on any fault.
+    /// False for any other subcommand. Files only, no app socket.
+    func runVmuxTeamAgentHookIfMatched(agent: String, commandArgs: [String]) -> Bool {
+        guard commandArgs.first == "team-context" else { return false }
+        let kind = agent == "antigravity" ? "agy" : agent
+        let answer = VmuxTeamHook.respond(verb: "context", input: Self.vmuxTeamHookInput(), environment: ProcessInfo.processInfo.environment)
+        print(VmuxTeamKind.hookAnswer(answer, kind: kind))
+        fflush(stdout)
+        return true
+    }
+
+    /// The lead's plan line (A1) for a prompt of a Codex or agy pane, nil for any other pane:
+    /// Codex's inbox-drain and agy's first PreInvocation add it to the orders they hand over.
+    static func vmuxTeamLeadPlanLine() -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(VmuxTeamHook.respond(verb: "prompt", input: Data(), environment: ProcessInfo.processInfo.environment).utf8)) as? [String: Any],
+              let output = object["hookSpecificOutput"] as? [String: Any], let line = output["additionalContext"] as? String, !line.isEmpty else { return nil }
+        return line
+    }
+
     /// The hook's stdin (Claude's JSON), at most 1 MiB; nothing from a terminal or on error.
     static func vmuxTeamHookInput() -> Data {
         guard isatty(STDIN_FILENO) == 0 else { return Data() }

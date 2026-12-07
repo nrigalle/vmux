@@ -318,7 +318,7 @@ extension CMUXCLI {
             }
             let ordersFile = VmuxTeamNudge.drainingKinds.contains(entry.kind) ? nil : files.seatFolder(seat) + "/ORDERS.md"
             let line = VmuxTeamNudge.line(ordersFile: ordersFile)
-            let outcome = vmuxTeamTypeNudge(line, workspace: workspace, surface: surface, handle: entry.surfaceRef, client: client)
+            let outcome = vmuxTeamTypeNudge(line, workspace: workspace, surface: surface, handle: entry.surfaceRef, kind: entry.kind, client: client)
             Self.vmuxTeamPublish(Data("\(ids.last ?? "-")\t\(VmuxTeamSeats.stamp())\t\(outcome.word)\n".utf8), to: markPath)
             Self.vmuxTeamAppend("\(VmuxTeamSeats.stamp()) \(outcome.word) \(seat): \(outcome.detail)\n", to: files.wakeLog)
             return outcome
@@ -328,8 +328,9 @@ extension CMUXCLI {
     /// Types the nudge line into one agent pane and proves it by the agent's prompt event: at
     /// most ``VmuxTeamNudge/maximumPresses`` Enter presses, each followed by up to
     /// ``VmuxTeamNudge/proofWait`` seconds of waiting. NUDGED, HELD (a draft appeared, or no
-    /// agent runs there: nothing typed) or WAKE-FAILED.
-    func vmuxTeamTypeNudge(_ line: String, workspace: String, surface: String, handle: String, client: SocketClient) -> VmuxTeamDelivery {
+    /// agent runs there: nothing typed) or WAKE-FAILED. `kind` names the seat's hook store, the
+    /// second proof (unit 8).
+    func vmuxTeamTypeNudge(_ line: String, workspace: String, surface: String, handle: String, kind: String = "claude", client: SocketClient) -> VmuxTeamDelivery {
         let scan = ForegroundAgentScan.snapshot(appTerminals: appTerminalNames(client: client))
         let target = ["workspace_id": workspace, "surface_id": surface]
         let pane = preparedPane(params: target, handle: handle, scan: scan, client: client)
@@ -345,9 +346,10 @@ extension CMUXCLI {
         Thread.sleep(forTimeInterval: GuaranteedSendTiming.enterDelay)
         var presses = 0
         while presses < VmuxTeamNudge.maximumPresses {
+            let pressedAt = Date().timeIntervalSince1970
             _ = try? client.sendV2(method: "surface.send_key", params: target.merging(["key": "enter"]) { _, new in new })
             presses += 1
-            if vmuxTeamAwaitPrompt(surface: surface, cursor: &cursor, client: client) {
+            if vmuxTeamAwaitPrompt(surface: surface, cursor: &cursor, client: client, kind: kind, since: pressedAt) {
                 return VmuxTeamDelivery(word: "NUDGED", detail: "typed `\(line)` once, its prompt event came after \(presses) Enter", mark: 0)
             }
             let box = SubmitBoxReading(result: try? client.sendV2(method: "surface.input_state", params: target))
@@ -358,16 +360,28 @@ extension CMUXCLI {
         return VmuxTeamDelivery(word: "WAKE-FAILED", detail: "typed `\(line)` once and pressed Enter \(presses) time(s); no prompt event came", mark: 0)
     }
 
-    /// Waits up to ``VmuxTeamNudge/proofWait`` seconds for a prompt event of the pane after
-    /// `cursor` (advancing it). False when none came or the event stream is refused.
-    func vmuxTeamAwaitPrompt(surface: String, cursor: inout Int64?, client: SocketClient) -> Bool {
+    /// Waits up to ``VmuxTeamNudge/proofWait`` seconds for the agent's own word that it took a
+    /// prompt after the press: a prompt event of the pane on the app's bus after `cursor`
+    /// (advancing it), or (unit 8) the pane's record in its kind's hook store written at or
+    /// after `since` by a prompt hook (agy's PreInvocation, any kind's UserPromptSubmit) or as
+    /// running. False when neither came. One bus read and one store read every 0.5 s.
+    func vmuxTeamAwaitPrompt(surface: String, cursor: inout Int64?, client: SocketClient, kind: String = "claude", since: Double = 0) -> Bool {
         // CMUX_TEAM_NUDGE_WAIT_S shortens the wait for the tests only; the product waits 30 s.
         let wait = ProcessInfo.processInfo.environment["CMUX_TEAM_NUDGE_WAIT_S"].flatMap(Double.init) ?? VmuxTeamNudge.proofWait
         let deadline = Date().addingTimeInterval(wait)
+        // A Claude pane is proven on the bus only, as before unit 8.
+        let byRecord = kind != "claude" && since > 0
         while Date() < deadline {
-            guard let current = cursor, let read = try? readSubmitEvents(after: current, client: client) else { return false }
-            if read.events.contains(where: { $0.surfaceID == surface.uppercased() }) { return true }
-            cursor = max(current, read.latest)
+            if let current = cursor, let read = try? readSubmitEvents(after: current, client: client) {
+                if read.events.contains(where: { $0.surfaceID == surface.uppercased() }) { return true }
+                cursor = max(current, read.latest)
+            } else if !byRecord {
+                return false
+            }
+            if byRecord, let record = vmuxTeamKindRecord(kind, surfaceId: surface), record.updatedAt >= since,
+               ["UserPromptSubmit", "PreInvocation"].contains(record.hookEventName ?? "") || record.agentLifecycle == .running {
+                return true
+            }
             Thread.sleep(forTimeInterval: 0.5)
         }
         return false

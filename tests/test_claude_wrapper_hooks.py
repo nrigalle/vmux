@@ -25,6 +25,25 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_WRAPPER = ROOT / "Resources" / "bin" / "cmux-claude-wrapper"
 CLIENT_POLICY = ROOT / "skills" / "cmux-cua" / "client-policy.sh"
 _RETAINED_SETTINGS_FIXTURES: list[Path] = []
+# What a run from inside a Vmux agent pane inherits and the wrapper acts on: the live
+# agents' binary paths (Vmux hands a relaunched agent its real binaries through them, so
+# the wrapper would run that agent instead of the fake one: integrate-3b F4), and the
+# calling Claude session's mark and PID (every `claude -p` case would count as that
+# session's helper and get no hooks: 11 failures from a Claude pane, 7 Dec 2026).
+CALLER_SESSION_VARIABLES = frozenset(
+    {
+        "CMUX_CUSTOM_CODEX_PATH",
+        "CMUX_CUSTOM_CLAUDE_PATH",
+        "CMUX_CUSTOM_ANTIGRAVITY_PATH",
+        "CLAUDECODE",
+        "CMUX_CLAUDE_PID",
+    }
+)
+
+
+def caller_environment() -> dict[str, str]:
+    """Copy this process's environment without the calling agent session's marks."""
+    return {k: v for k, v in os.environ.items() if k not in CALLER_SESSION_VARIABLES}
 
 
 def _cleanup_retained_settings_fixtures() -> None:
@@ -462,7 +481,7 @@ exit 0
             test_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             test_socket.bind(socket_path)
 
-        env = os.environ.copy()
+        env = caller_environment()
         sandbox_home = tmp / "home"
         if setup_sandbox is None:
             sandbox_home.mkdir()
@@ -671,7 +690,7 @@ exit 0
                 test_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 test_socket.bind(socket_path)
 
-            env = os.environ.copy()
+            env = caller_environment()
             sandbox_home = tmp / "home"
             sandbox_home.mkdir()
             env["HOME"] = str(sandbox_home)
@@ -793,7 +812,7 @@ exit 0
             if test_socket is not None:
                 test_socket.bind(socket_path)
 
-            env = os.environ.copy()
+            env = caller_environment()
             sandbox_home = tmp / "home"
             sandbox_home.mkdir()
             env["HOME"] = str(sandbox_home)

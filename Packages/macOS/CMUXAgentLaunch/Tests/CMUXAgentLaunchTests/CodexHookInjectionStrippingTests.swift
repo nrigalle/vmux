@@ -60,7 +60,8 @@ struct CodexHookInjectionStrippingTests {
         let companions = CodexHookInjectionSchema.current.events.compactMap { event in
             event.companion.map { "\(event.agentEvent):\($0.cmuxSubcommand)" }
         }
-        #expect(companions == ["UserPromptSubmit:inbox-drain", "Stop:inbox-stop"])
+        // Team unit 8 adds the team context on SessionStart.
+        #expect(companions == ["SessionStart:team-context", "UserPromptSubmit:inbox-drain", "Stop:inbox-stop"])
         let value = CodexHookInjectionSchema.current.events[1].configValue { "/h/\($0).sh" }
         #expect(value == "hooks.UserPromptSubmit=[{hooks=[{type=\"command\",command='''/h/prompt-submit.sh''',timeout=5000},{type=\"command\",command='''/h/inbox-drain.sh''',timeout=5000}]}]")
     }
@@ -633,7 +634,9 @@ struct CodexHookInjectionStrippingTests {
     /// Legacy script names (no content ID) for the subcommands that had
     /// them; the agent message handlers only ever had content-addressed names.
     private func legacyNamedScriptPath(_ subcommand: String) -> String {
-        subcommand.hasPrefix("inbox-")
+        // Companions newer than the legacy names (agent messages, team unit 8's team context)
+        // only ever had content-hashed script names.
+        subcommand.hasPrefix("inbox-") || subcommand == "team-context"
             ? "/Users/u/.cmux/hooks/cmux-codex-hook-0123456789abcdef-\(subcommand).sh"
             : "/Users/u/.cmux/hooks/cmux-codex-hook-\(subcommand).sh"
     }

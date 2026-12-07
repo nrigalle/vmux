@@ -164,6 +164,19 @@ should_install_agy_hooks() {
     return 0
 }
 
+# `agy -p` (print mode) runs headless. It shares the pane's surface with any
+# interactive agy there, so the agent message hooks skip it (team unit 8).
+agy_launch_is_headless() {
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --) return 1 ;;
+            -p|--print|--print=*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 REAL_AGY="$(find_real_agy)" || { echo "Error: agy not found in PATH" >&2; exit 127; }
 
 IN_CMUX=0
@@ -180,6 +193,11 @@ if [[ "$IN_CMUX" == "1" && "${CMUX_ANTIGRAVITY_HOOKS_DISABLED:-}" != "1" ]] \
             "$CMUX_BIN" --socket "$CMUX_SOCKET_PATH" hooks agy install --yes >/dev/null 2>&1 || true
     fi
     export CMUX_AGENT_LAUNCH_KIND="antigravity"
+    if agy_launch_is_headless "$@"; then
+        export CMUX_ANTIGRAVITY_HEADLESS=1
+    else
+        export CMUX_ANTIGRAVITY_HEADLESS=0
+    fi
     export CMUX_AGENT_LAUNCH_EXECUTABLE="$REAL_AGY"
     export CMUX_AGENT_LAUNCH_ARGV_B64="$(encode_launch_argv "$@")"
     export CMUX_AGENT_LAUNCH_CWD="$PWD"

@@ -632,8 +632,10 @@ class TeamCommandsTest(unittest.TestCase):
         assert "role 'nobody' has no model" in unknown.stderr
         given = self.cli("open", "NEW", "--model", "claude-sonnet-5-5", config=False)
         assert "no wrapper shim in this pane" in given.stderr
+        # A Codex role opens a Codex seat (unit 8): it needs the pane's Codex shim.
         codex = self.cli("open", "NEW", "--role", "helper")
-        assert "only claude and agy seats open here" in codex.stderr
+        needs = "no codex wrapper shim in this pane (CMUX_CODEX_WRAPPER_SHIM)"
+        assert needs in codex.stderr
         # An agy role needs the pane's agy shim; a Claude shim alone does not start it.
         claude_shim = {"CMUX_CLAUDE_WRAPPER_SHIM": "/bin/sh"}
         agy = self.cli("open", "NEW", "--role", "gemini", extra=claude_shim)

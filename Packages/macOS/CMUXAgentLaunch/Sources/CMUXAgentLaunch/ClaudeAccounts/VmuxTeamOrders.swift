@@ -79,9 +79,10 @@ public enum VmuxTeamNudge {
 
     /// Seat kinds that a hook can wake when idle (Claude's `inbox-wait`). Others need the nudge.
     public static let wakeableKinds: Set<String> = ["claude"]
-    /// Seat kinds whose prompt hook drains the inbox (Claude and Codex `inbox-drain`). Others
-    /// read ORDERS.md.
-    public static let drainingKinds: Set<String> = ["claude", "codex"]
+    /// Seat kinds whose prompt hook drains the inbox (Claude and Codex `inbox-drain`, agy's
+    /// PreInvocation `inbox-drain` since unit 8, which injects the bodies as a system message).
+    /// Others read ORDERS.md.
+    public static let drainingKinds: Set<String> = ["claude", "codex", "agy"]
     /// The agent kinds a seat row can name (`team open --kind`).
     public static let knownKinds: Set<String> = ["claude", "codex", "agy"]
 

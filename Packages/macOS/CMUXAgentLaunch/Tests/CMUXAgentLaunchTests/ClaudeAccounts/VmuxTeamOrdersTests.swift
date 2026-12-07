@@ -81,7 +81,7 @@ struct VmuxTeamOrdersTests {
         #expect(VmuxTeamNudge.maximumPresses == 2)
         #expect(VmuxTeamNudge.line(ordersFile: nil) == "vmux: read your orders")
         #expect(VmuxTeamNudge.line(ordersFile: "/t/seats/A/ORDERS.md") == "vmux: read your orders in /t/seats/A/ORDERS.md")
-        #expect(VmuxTeamNudge.wakeableKinds == ["claude"] && VmuxTeamNudge.drainingKinds == ["claude", "codex"])
+        #expect(VmuxTeamNudge.wakeableKinds == ["claude"] && VmuxTeamNudge.drainingKinds == ["claude", "codex", "agy"])
         // Only a known kind no hook wakes is nudged; the lead row's `-` never is.
         #expect(VmuxTeamNudge.needsNudge(kind: "codex") && VmuxTeamNudge.needsNudge(kind: "agy"))
         #expect(!VmuxTeamNudge.needsNudge(kind: "claude") && !VmuxTeamNudge.needsNudge(kind: "-"))

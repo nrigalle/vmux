@@ -46118,7 +46118,11 @@ export default {
                 throw CLIError(message: "Unknown hooks target: \(first)")
             }
             telemetry.breadcrumb("hooks.\(def.name).dispatch")
-            if def.name == "codex" || def.name == "kiro",
+            // Team unit 8: Codex and agy seats get the team protocol at session start.
+            if def.name == "codex" || def.name == "antigravity", runVmuxTeamAgentHookIfMatched(agent: def.name, commandArgs: rest) {
+                return
+            }
+            if def.name == "codex" || def.name == "kiro" || def.name == "antigravity",
                try runAgentInboxHookIfMatched(agent: def.name, commandArgs: rest, client: client) {
                 return
             }

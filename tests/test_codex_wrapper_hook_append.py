@@ -136,8 +136,13 @@ def assert_injection_shape(arguments: list[str], context: str) -> None:
         assert rest[index + 1].startswith("hooks."), f"{context}: non-hook override: {rest[index + 1]!r}"
 
 
-# Events whose cmux group also carries the direct agent message handler.
-INBOX_COMPANIONS = {"UserPromptSubmit": "inbox-drain", "Stop": "inbox-stop"}
+# Events whose cmux group also carries a direct handler: the agent message handlers, and
+# the team context at session start (team unit 8).
+INBOX_COMPANIONS = {
+    "Stop": "inbox-stop",
+    "SessionStart": "team-context",
+    "UserPromptSubmit": "inbox-drain",
+}
 
 
 def assert_single_cmux_group(event: str, values: list[str], context: str) -> None:
