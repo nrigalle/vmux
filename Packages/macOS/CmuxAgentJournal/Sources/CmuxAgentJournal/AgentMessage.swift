@@ -136,8 +136,14 @@ public enum AgentMessageTeamKind {
     /// Lines of a folder team's MAILBOX.md relayed by the app (`cmux team attach`): stored only
     /// by the app's own relay; a socket sender that gives it is stored as a note.
     public static let mailbox = "mailbox"
+    /// The lead digest of the app's team notifier (team-tune, 7 Dec 2026): board lines to act
+    /// on, from no seat, so it carries no reply line. Stored only by the app's notifier; a socket
+    /// sender that gives it is stored as a note.
+    public static let digest = "digest"
     /// Every kind the journal stores.
-    public static let all: Set<String> = [note, order, ask, blocked, stop, mailbox]
+    public static let all: Set<String> = [note, order, ask, blocked, stop, mailbox, digest]
+    /// The kinds only the app itself stores; the socket stores a sender's as a note.
+    public static let appOnly: Set<String> = [mailbox, digest]
 }
 
 /// What a sender supplies; the store assigns ids and timestamps.

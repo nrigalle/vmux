@@ -94,8 +94,9 @@ struct VmuxTeamNotifierTests {
         return VmuxLedger.replay(lines, lead: nil)
     }
 
+    /// The seat's view an hour after its hook's last change: past the idle grace (team-tune).
     static func view(_ facts: VmuxTeamSeatFacts, _ ledger: VmuxLedger = ledger("none"), stalled: [String: String] = [:]) -> VmuxTeamSeatView {
-        VmuxTeamSeatProjection.view(seat: helper, facts: facts, ledger: ledger, stalled: stalled)
+        VmuxTeamSeatProjection.view(seat: helper, facts: facts, ledger: ledger, stalled: stalled, now: (facts.hook?.since ?? 0) + 3_600)
     }
 
     /// Every state of DESIGN.md §1 from a recorded hook sequence (and the ledger or pane fact it

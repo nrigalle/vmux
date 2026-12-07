@@ -7,7 +7,10 @@ import Foundation
 // one waker. Every 5 s it finds the teams of the open panes (their `by-pane` records), builds
 // each team's board (VmuxTeamBoard: seat states from the hook tap, the panes, the message
 // journal and the ledger), runs the wake rule (VmuxTeamNotifier) and acts on it:
-// - posts each recipient's digest as ONE queued journal message (kind note, coalesced under
+// - reads the work processes under every pane's agent once (VmuxTeamWorkScanner) and each
+//   team's `[watch] idle_owes_minutes` (VmuxTeamIdleGrace): a seat idle while its builds run
+//   is working, and one is idle-owes only after that grace (team-tune, 7 Dec 2026);
+// - posts each recipient's digest as ONE queued journal message (kind digest, coalesced under
 //   one key per team), which the agent's own hooks deliver: a wake when it is idle, else with
 //   its next prompt (F1). Nothing is typed;
 // - appends the wake lines to wakes.tsv, writes the "needs you now" lines into snapshot.json
@@ -57,6 +60,8 @@ final class VmuxTeamCenter: @unchecked Sendable {
         var moves: [String: [String: Double]] = [:]
         var boardViews: [VmuxTeamSeatView]?
         var lastTrend: Double = 0
+        /// `[watch] idle_owes_minutes` of its team file, re-read when the file changes.
+        var idleGrace = VmuxTeamIdleGrace()
 
         init(store: VmuxTeamFolder) {
             var loaded = VmuxTeamNotifier()
@@ -84,6 +89,11 @@ final class VmuxTeamCenter: @unchecked Sendable {
     private var readings: [VmuxTeamSeats.ClockReading] = []
     private var processClock = VmuxTeamAwakeClock()
     private let launchUptime = VmuxTeamAwakeClock.uptime()
+    /// Live work under each pane's agent (team-tune): one process-table read a tick, only
+    /// while a team exists.
+    private let workScanner = VmuxTeamWorkScanner()
+    /// Stable pane id -> when work processes were last seen under its agent (epoch s).
+    private var workSeen: [String: Double] = [:]
 
     /// Starts the tick once (app launch). Not under automated tests: they own no team.
     func start() {
@@ -142,6 +152,7 @@ final class VmuxTeamCenter: @unchecked Sendable {
         teams = teams.filter { $0.value.store.layout != .attached || VmuxTeamAttachment.read(store: $0.value.store.state) != nil }
         guard !teams.isEmpty else { return }
         let records = VmuxTeamHookTap.shared.records()
+        let working = workScanner.scan()
         let messages = AgentMessageCenter.store.messages(limit: 2_000)
         var canonical: [String: String] = [:]
         for team in teams.values {
@@ -154,7 +165,7 @@ final class VmuxTeamCenter: @unchecked Sendable {
                 return VmuxTeamMessage(id: message.id, from: message.senderName, toPane: message.recipientSurfaceId, kind: message.kind,
                                        failure: failed ? (message.failureReason ?? "failed") : nil, at: message.createdAt.timeIntervalSince1970, body: message.body)
             }
-            process(team, live: live, records: records, messages: mine, awake: awake, uptime: uptime, wall: wall)
+            process(team, live: live, records: records, working: working, messages: mine, awake: awake, uptime: uptime, wall: wall)
         }
     }
 
@@ -179,8 +190,9 @@ final class VmuxTeamCenter: @unchecked Sendable {
         }
     }
 
-    /// One team's board, wakes, digests and files.
-    private func process(_ team: Team, live: [String: LivePane], records: [String: VmuxTeamHookRecord], messages: [VmuxTeamMessage],
+    /// One team's board, wakes, digests and files. `working`: live work processes by pane
+    /// runtime id (VmuxTeamWorkScanner).
+    private func process(_ team: Team, live: [String: LivePane], records: [String: VmuxTeamHookRecord], working: [String: Int], messages: [VmuxTeamMessage],
                          awake: Double, uptime: Double, wall: Double) {
         guard let snapshot = team.store.readSnapshot() else { return }
         if let read = try? VmuxTeamWakeLine.read(team.store.wakes, from: team.wakesCover) {
@@ -194,9 +206,10 @@ final class VmuxTeamCenter: @unchecked Sendable {
             }
             team.cursor = delta.cursor
         }
-        let panes = paneFacts(snapshot: snapshot, live: live, records: records, awake: awake, uptime: uptime, wall: wall)
+        let panes = paneFacts(snapshot: snapshot, live: live, records: records, working: working, awake: awake, uptime: uptime, wall: wall)
+        let grace = team.idleGrace.update(file: team.store.configFile)
         let board = VmuxTeamBoard.build(snapshot: snapshot, lead: team.store.ledgerLead, panes: panes, messages: messages, moves: team.moves,
-                                        stalled: stalled(snapshot.ledger(), wall: wall), now: wall)
+                                        stalled: stalled(snapshot.ledger(), wall: wall), now: wall, idleGrace: grace)
         let step = team.notifier.step(facts: board.facts, now: team.clock.advance(uptime: uptime), wall: wall)
         var lines = step.lines
         for digest in step.digests {
@@ -219,7 +232,9 @@ final class VmuxTeamCenter: @unchecked Sendable {
 
     /// What the app knows of each seat's pane (by stable id). A pane missing from the app is
     /// gone once missing `goneAfter` awake seconds with the app settled; before that, unknown.
-    private func paneFacts(snapshot: VmuxTeamSnapshot, live: [String: LivePane], records: [String: VmuxTeamHookRecord],
+    /// Its work processes: the most under any of its runtime ids' agents (nil when none found),
+    /// and when work was last seen there.
+    private func paneFacts(snapshot: VmuxTeamSnapshot, live: [String: LivePane], records: [String: VmuxTeamHookRecord], working: [String: Int],
                            awake: Double, uptime: Double, wall: Double) -> [String: VmuxTeamPane] {
         var result: [String: VmuxTeamPane] = [:]
         for row in snapshot.seats + [snapshot.lead].compactMap({ $0 }) where row.stableSurfaceID != VmuxLedger.none {
@@ -235,7 +250,9 @@ final class VmuxTeamCenter: @unchecked Sendable {
                 goneSince = first.wall
             }
             let hook = ids.compactMap { records[$0] }.max { $0.sequence < $1.sequence }
-            result[stable] = VmuxTeamPane(runtimeIDs: ids, live: flag, goneSince: goneSince, hook: hook)
+            let work = ids.compactMap { working[$0] }.max()
+            if let work, work > 0 { workSeen[stable] = wall }
+            result[stable] = VmuxTeamPane(runtimeIDs: ids, live: flag, goneSince: goneSince, hook: hook, workProcesses: work, workSeenAt: workSeen[stable])
         }
         return result
     }
@@ -246,8 +263,9 @@ final class VmuxTeamCenter: @unchecked Sendable {
         guard let row, let pane = live[row.stableSurfaceID.uppercased()] else { return "\(digest.to) has no open pane" }
         let time = Self.clock(wall)
         guard let text = VmuxTeamSeatProjection.digest(time: time, plan: snapshot.plan, needs: digest.needs.map(\.line), others: digest.riding.map(\.line), board: board.boardLine) else { return nil }
+        // Kind digest: rendered with how to act on its lines, never "answer vmux-team" (no seat).
         let draft = AgentMessageDraft(senderName: Self.senderName, recipientSurfaceId: pane.surface, recipientWorkspaceId: pane.workspace, body: text,
-                                      kind: AgentMessageTeamKind.note, team: team.store.folder, coalesceKey: "vmux-team-digest")
+                                      kind: AgentMessageTeamKind.digest, team: team.store.folder, coalesceKey: "vmux-team-digest")
         do {
             let message = try AgentMessageCenter.store.append(draft)
             publish("vmux.team.wake", team: team, payload: ["to": digest.to, "message_id": message.id, "keys": digest.needs.map(\.key), "riding": digest.riding.map(\.key)])

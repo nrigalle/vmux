@@ -85,6 +85,14 @@ public struct VmuxTeamConfig: Equatable, Sendable {
     /// a running team that does not opt in sees no new Stop hook (lead decision, 6 Dec 2026).
     public var idleGate: Bool { values["watch.idle_gate"]?.lowercased() == "true" }
 
+    /// Minutes a seat stays idle, owing a unit, before it is `idle-owes` and its lead is woken
+    /// (`[watch] idle_owes_minutes`, default ``VmuxTeamSeatProjection/defaultIdleOwesMinutes``).
+    /// 0 is main's old rule (at the turn's end); a value that is no number, or below 0, reads as
+    /// the default.
+    public var idleOwesMinutes: Double {
+        values["watch.idle_owes_minutes"].flatMap { Double($0) }.flatMap { $0 >= 0 && $0.isFinite ? $0 : nil } ?? VmuxTeamSeatProjection.defaultIdleOwesMinutes
+    }
+
     /// The free-memory floor of gate G2 when the team sets none, whole percent (lead amendment
     /// A2, 6 Dec 2026: this Mac runs 7 seats at about 31 % free, so round 2's 45 % refused every
     /// open).
@@ -114,5 +122,48 @@ public struct VmuxTeamConfig: Equatable, Sendable {
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard words.count == 2 else { return nil }
         return (words[0], words[1])
+    }
+}
+
+// MARK: Settings the app's team notifier reads each tick (team-tune, 7 Dec 2026)
+
+extension VmuxTeamFolder {
+    /// The team file this team's settings come from: an attached team's pointer names it (else
+    /// its folder's team.toml), a named team's is its folder's team.toml; nil for a store team,
+    /// which keeps the defaults.
+    public var configFile: String? {
+        switch layout {
+        case .store:
+            return nil
+        case .attached:
+            if let given = attachment?.config, !given.isEmpty { return given }
+            return VmuxTeamIdentity.configPath(folder: folder, environment: [:])
+        case .named:
+            return VmuxTeamIdentity.configPath(folder: folder, environment: [:])
+        }
+    }
+}
+
+/// A team's idle grace (seconds), read from its team file again only when the file changed:
+/// one stat a call, so the app's 5 s tick follows an edited `[watch] idle_owes_minutes` without
+/// reading the file each time. A missing or unreadable file gives the default.
+public struct VmuxTeamIdleGrace: Sendable {
+    /// The grace now, seconds.
+    public private(set) var seconds = VmuxTeamSeatProjection.defaultIdleGrace
+    /// The file and its modification time when last read.
+    private var read: (file: String?, stamp: Date?)?
+
+    /// The default grace until a file is read.
+    public init() {}
+
+    /// The grace of `file` (``VmuxTeamFolder/configFile``), seconds. O(1) when unchanged, else
+    /// O(file size).
+    public mutating func update(file: String?) -> Double {
+        let stamp = file.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date }
+        if let read, read.file == file, read.stamp == stamp { return seconds }
+        read = (file, stamp)
+        let config = stamp == nil ? nil : file.flatMap { try? VmuxTeamConfig(contentsOf: $0) }
+        seconds = (config?.idleOwesMinutes ?? VmuxTeamSeatProjection.defaultIdleOwesMinutes) * 60
+        return seconds
     }
 }

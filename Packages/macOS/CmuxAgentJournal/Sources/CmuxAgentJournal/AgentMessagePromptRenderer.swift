@@ -29,6 +29,12 @@ extension Array where Element == AgentMessage {
                     lines.append("Stop now: write your hand-off (HANDOFF.md), then report.")
                 }
                 lines.append("Answer with: cmux team send \(message.senderName) \"<text>\"")
+            } else if message.kind == AgentMessageTeamKind.digest {
+                // The lead digest of the app's team notifier: its sender is no seat, so it says
+                // how to act on its lines instead of how to answer it.
+                lines.append("[vmux team digest\(position)] from Vmux's team notifier")
+                lines.append("Message id: \(message.id)")
+                lines.append("Act on its lines: answer a seat with: cmux team send <SEAT> \"<text>\"; close a line with: cmux team ack <key>. Nobody reads an answer to the digest itself.")
             } else if message.kind == AgentMessageTeamKind.mailbox {
                 // Lines a folder team's scripts wrote into the seat's own MAILBOX.md (notify.sh,
                 // ledger.sh), relayed by the app in place of the typed wake. The file is the

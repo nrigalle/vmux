@@ -41,13 +41,19 @@ public struct VmuxTeamPane: Equatable, Sendable {
     public var goneSince: Double?
     /// Its hook record (the fold of its runtime ids' journal events).
     public var hook: VmuxTeamHookRecord?
+    /// Live work processes under its agent (``VmuxTeamWork``); nil when its agent was not found.
+    public var workProcesses: Int?
+    /// When the app last saw work processes under its agent, epoch seconds.
+    public var workSeenAt: Double?
 
     /// A pane from explicit values.
-    public init(runtimeIDs: Set<String>, live: Bool?, goneSince: Double? = nil, hook: VmuxTeamHookRecord? = nil) {
+    public init(runtimeIDs: Set<String>, live: Bool?, goneSince: Double? = nil, hook: VmuxTeamHookRecord? = nil, workProcesses: Int? = nil, workSeenAt: Double? = nil) {
         self.runtimeIDs = Set(runtimeIDs.map { $0.uppercased() })
         self.live = live
         self.goneSince = goneSince
         self.hook = hook
+        self.workProcesses = workProcesses
+        self.workSeenAt = workSeenAt
     }
 }
 
@@ -63,9 +69,11 @@ public struct VmuxTeamBoard: Equatable, Sendable {
 
     /// Builds the board. `panes` by stable pane id (upper case); `moves[unit][seat]` is when that
     /// seat last wrote a ledger line on that unit; `stalled[unit]` why a unit is past `max=`
-    /// (VmuxTeamSeats.stalled, awake time); `now` epoch seconds.
+    /// (VmuxTeamSeats.stalled, awake time); `now` epoch seconds; `idleGrace` the seconds a seat
+    /// stays idle owing a unit before it is `idle-owes` (the team's `[watch] idle_owes_minutes`).
     public static func build(snapshot: VmuxTeamSnapshot, lead configuredLead: String?, panes: [String: VmuxTeamPane], messages: [VmuxTeamMessage],
-                             moves: [String: [String: Double]], stalled: [String: String], now: Double) -> VmuxTeamBoard {
+                             moves: [String: [String: Double]], stalled: [String: String], now: Double,
+                             idleGrace: Double = VmuxTeamSeatProjection.defaultIdleGrace) -> VmuxTeamBoard {
         let ledger = snapshot.ledger()
         let lead = configuredLead ?? snapshot.lead?.seat
         let seats = Dictionary(snapshot.seats.map { ($0.seat, $0) }, uniquingKeysWith: { first, _ in first })
@@ -92,9 +100,10 @@ public struct VmuxTeamBoard: Equatable, Sendable {
             let failed = messages.filter { $0.failure != nil && mine.contains($0.toPane) && now - $0.at <= failureWindow }.max { $0.at < $1.at }
             let found = pane(row)
             let facts = VmuxTeamSeatFacts(hook: found?.hook, paneLive: found?.live, goneSince: found?.goneSince, asks: asks,
-                                          failedWake: failed.map { ($0.id, $0.failure ?? "failed", $0.at) })
+                                          failedWake: failed.map { ($0.id, $0.failure ?? "failed", $0.at) },
+                                          workProcesses: found?.workProcesses, workSeenAt: found?.workSeenAt)
             seatFacts[row.seat] = facts
-            views.append(VmuxTeamSeatProjection.view(seat: row, facts: facts, ledger: ledger, stalled: stalled))
+            views.append(VmuxTeamSeatProjection.view(seat: row, facts: facts, ledger: ledger, stalled: stalled, now: now, idleGrace: idleGrace))
         }
         let gone = Set(views.filter { $0.state == .gone }.map(\.seat))
         var facts: [VmuxTeamFact] = []

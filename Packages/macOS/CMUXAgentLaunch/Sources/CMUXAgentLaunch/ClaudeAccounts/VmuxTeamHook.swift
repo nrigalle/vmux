@@ -300,7 +300,7 @@ public enum VmuxTeamHook {
         }
         // The owner asked the plan stay flexible (7 Dec 2026).
         let flexible = "The plan is yours: rewrite it with team_plan whenever the person or the facts change it."
-        let last = "Team folder: \(home(pane.store.folder, environment)). Answer each line above, or: cmux team ack <key>. All of it: cmux team status"
+        let last = "Team folder: \(home(pane.store.folder, environment)). Act on each line above: answer its seat with cmux team send <SEAT> \"<text>\", or close it with cmux team ack <key>. All of it: cmux team status"
         let needs = needs(seat: pane.seat, snapshot: snapshot).map(\.line)
         let seats = snapshot.seats.filter { $0.seat != pane.seat }.map { seat in
             let unit = ledger.units[seat.unit].map { "\($0.name) (\(ledger.phase($0)))" } ?? "none"

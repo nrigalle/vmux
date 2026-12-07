@@ -146,8 +146,9 @@ extension TerminalController {
         var kind = Self.agentMessageTrimmed(params["kind"])
         var checkedSender: String?
         var orderCheck: String?
-        if kind == AgentMessageTeamKind.mailbox {
-            // Only the app's own relay (VmuxTeamMailRelay) stores relayed mailbox lines.
+        if let given = kind, AgentMessageTeamKind.appOnly.contains(given) {
+            // Only the app's own relay (VmuxTeamMailRelay) stores relayed mailbox lines, and only
+            // its team notifier stores a lead digest.
             kind = AgentMessageTeamKind.note
         }
         if kind == AgentMessageTeamKind.order || kind == AgentMessageTeamKind.stop {
