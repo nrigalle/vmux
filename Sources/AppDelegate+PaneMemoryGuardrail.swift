@@ -5,8 +5,9 @@ extension AppDelegate {
     /// memory-pressure monitor. The pane guardrail keeps its existing
     /// process-tree accounting timer; global pressure is handled through
     /// responder registration. Aggregate pressure is intentionally isolated to
-    /// its idle-agent-hibernation responder. Resource diagnostics never enter
-    /// the user notification pipeline.
+    /// its idle-agent-hibernation responder. Both hibernation responders act
+    /// only while `terminal.agentHibernation.enabled` is on (default off).
+    /// Resource diagnostics never enter the user notification pipeline.
     func startPaneMemoryGuardrailIfNeeded() {
         let guardrail = PaneMemoryGuardrail.shared
         guardrail.paneProvider = { [weak self] in

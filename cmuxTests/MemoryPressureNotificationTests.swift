@@ -26,12 +26,21 @@ extension AgentNotificationRegressionTests {
         let originalHookFailures = store.lastNotificationHookFailureDateByKey
         let reorderKey = SettingCatalog().app.reorderOnNotification.userDefaultsKey
         let originalReorder = UserDefaults.standard.object(forKey: reorderKey)
+        // Pressure schedules hibernation only while agent hibernation is on (owner, 7 Dec 2026).
+        let hibernationKey = AgentHibernationSettings.enabledKey
+        let originalHibernation = UserDefaults.standard.object(forKey: hibernationKey)
         controller.memoryPressureEvaluation = nil
         controller.confirmations = [:]
         store.lastNotificationDateByCooldownKey = [:]
         store.lastNotificationHookFailureDateByKey = [:]
         UserDefaults.standard.set(true, forKey: reorderKey)
+        UserDefaults.standard.set(true, forKey: hibernationKey)
         defer {
+            if let originalHibernation {
+                UserDefaults.standard.set(originalHibernation, forKey: hibernationKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: hibernationKey)
+            }
             monitor.stop()
             monitor.registry.respondersByID = originalResponders
             monitor.onAggregatePressureCleared = originalAggregatePressureCleared
@@ -164,12 +173,21 @@ extension AgentNotificationRegressionTests {
         let controller = AgentHibernationController.shared
         let previousEvaluation = controller.memoryPressureEvaluation
         let previousConfirmations = controller.confirmations
+        // Pressure hibernates agents only while agent hibernation is on (owner, 7 Dec 2026).
+        let enabledKey = AgentHibernationSettings.enabledKey
+        let originalEnabled = UserDefaults.standard.object(forKey: enabledKey)
+        UserDefaults.standard.set(true, forKey: enabledKey)
         controller.memoryPressureEvaluation = nil
         controller.confirmations = [:]
         defer {
             controller.memoryPressureEvaluation?.task.cancel()
             controller.memoryPressureEvaluation = previousEvaluation
             controller.confirmations = previousConfirmations
+            if let originalEnabled {
+                UserDefaults.standard.set(originalEnabled, forKey: enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: enabledKey)
+            }
         }
         var pressureIsActive = true
         let responder = AggregateMemoryPressureResponder(
@@ -214,5 +232,58 @@ extension AgentNotificationRegressionTests {
         _ = responder.shedMemory(for: snapshot)
         #expect(controller.confirmations[aggregateKey] == nil)
         #expect(controller.confirmations[systemKey] != nil)
+    }
+
+    /// Owner, 7 Dec 2026 14:26Z: agents must not be interrupted. With agent hibernation off (the
+    /// default, or set false), neither memory-pressure responder may request a hibernation, even
+    /// at critical pressure. Counter-example: main 8fecddcf59b registers both unconditionally.
+    @Test("Memory pressure never hibernates agents while agent hibernation is off")
+    func memoryPressureRespectsAgentHibernationSetting() throws {
+        let controller = AgentHibernationController.shared
+        let previousEvaluation = controller.memoryPressureEvaluation
+        let enabledKey = AgentHibernationSettings.enabledKey
+        let originalEnabled = UserDefaults.standard.object(forKey: enabledKey)
+        controller.memoryPressureEvaluation = nil
+        defer {
+            controller.memoryPressureEvaluation?.task.cancel()
+            controller.memoryPressureEvaluation = previousEvaluation
+            if let originalEnabled {
+                UserDefaults.standard.set(originalEnabled, forKey: enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: enabledKey)
+            }
+        }
+        let sampledAt = Date(timeIntervalSince1970: 1_000)
+        let aggregate = MemoryPressureAggregatePolicy.default.evaluate(sample: .init(
+            source: .coalition,
+            aggregateBytes: 7_900,
+            physicalMemoryBytes: 8_000,
+            availableMemoryBytes: nil,
+            processCount: 6,
+            missingProcessCount: 0,
+            sampledAt: sampledAt
+        ))
+        let snapshot = MemoryPressureSnapshot(
+            severity: .critical,
+            physicalFootprintBytes: 100,
+            aggregateMemoryPressure: aggregate,
+            sampledAt: sampledAt
+        )
+        let critical = AgentHibernationMemoryPressureResponder(controller: controller, isPressureCritical: { true })
+        let aggregateResponder = AggregateMemoryPressureResponder(controller: controller, isAggregatePressureActive: { true })
+        // Set false, then never set (the default is off).
+        for setting in [false, nil] as [Bool?] {
+            if let setting {
+                UserDefaults.standard.set(setting, forKey: enabledKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: enabledKey)
+            }
+            #expect(critical.shedMemory(for: snapshot).detail == "agent-hibernation-off")
+            #expect(aggregateResponder.shedMemory(for: snapshot).detail == "agent-hibernation-off")
+            #expect(controller.memoryPressureEvaluation == nil, "no hibernation request while the setting is \(String(describing: setting))")
+        }
+        UserDefaults.standard.set(true, forKey: enabledKey)
+        #expect(critical.shedMemory(for: snapshot).detail == "hidden-idle-agent-evaluation", "on: pressure may still hibernate idle agents")
+        #expect(controller.memoryPressureEvaluation != nil)
     }
 }
