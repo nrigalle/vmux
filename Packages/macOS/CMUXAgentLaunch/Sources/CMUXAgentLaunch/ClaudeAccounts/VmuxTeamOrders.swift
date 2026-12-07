@@ -82,6 +82,15 @@ public enum VmuxTeamNudge {
     /// Seat kinds whose prompt hook drains the inbox (Claude and Codex `inbox-drain`). Others
     /// read ORDERS.md.
     public static let drainingKinds: Set<String> = ["claude", "codex"]
+    /// The agent kinds a seat row can name (`team open --kind`).
+    public static let knownKinds: Set<String> = ["claude", "codex", "agy"]
+
+    /// Whether a seat of this kind needs the nudge to be woken: a known kind no hook wakes. A
+    /// row with no kind (the lead's `lead` row, `-`) is never nudged by a send (live check of
+    /// unit 2, 00:10:29Z: a send to the lead tried and printed UNSUBMITTED).
+    public static func needsNudge(kind: String) -> Bool {
+        knownKinds.contains(kind) && !wakeableKinds.contains(kind)
+    }
     /// Most Enter presses for one nudge (DESIGN.md G5): the first, then one more only when the
     /// box still holds exactly the line.
     public static let maximumPresses = 2

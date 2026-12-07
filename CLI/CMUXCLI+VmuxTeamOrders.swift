@@ -57,7 +57,7 @@ extension CMUXCLI {
             fflush(stdout)
             Darwin.exit(3)
         }
-        if !VmuxTeamNudge.wakeableKinds.contains(entry.kind), state != "working" {
+        if VmuxTeamNudge.needsNudge(kind: entry.kind), state != "working" {
             let nudge = vmuxTeamNudge(seat: seat, files: files, client: client)
             print("\(VmuxTeamSeats.stamp()) \(nudge?.word ?? "BUSY") \(seat): \(nudge?.detail ?? "another delivery holds the seat")")
             fflush(stdout)
@@ -203,7 +203,7 @@ extension CMUXCLI {
             Self.vmuxTeamAppend("\(VmuxTeamSeats.stamp()) \(kept ? "MAILBOX ONLY" : "NOT TOLD") \(seat): \(why)\n", to: files.wakeLog)
             return kept ? (true, "mailbox only: \(why)") : (false, why)
         }
-        if let entry = Self.vmuxTeamSeats(files)[seat], !VmuxTeamNudge.wakeableKinds.contains(entry.kind) {
+        if let entry = Self.vmuxTeamSeats(files)[seat], VmuxTeamNudge.needsNudge(kind: entry.kind) {
             vmuxTeamWake(seat: seat, files: files, client: client)
         }
         return (true, nil)

@@ -502,6 +502,9 @@ class TeamOrdersTest(unittest.TestCase):
         done = self.helper_cli(store, "send", "lead", "ORDER-1 received")
         assert done.returncode == 0, done.stdout + done.stderr
         assert "SENT LEAD: message m0001-00 queued (note)" in done.stdout
+        # The lead row names no agent kind: no nudge is tried (live check, 00:10:29Z).
+        assert "UNSUBMITTED" not in done.stdout, done.stdout
+        assert "agent.message.list" not in self.methods()
         assert [(p["target"], p["from"]) for p in self.sent()] == [
             (SURFACE_LEAD, "HELPER-1")
         ]
