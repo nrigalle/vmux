@@ -96,6 +96,8 @@ final class AgentJournalLifecycleCenter: Sendable {
                     Self.canonicalized(event, aliases: eventAliases),
                     state: state
                 ) else { return false }
+                // Vmux team board (unit 5): the same canonical event, folded per pane.
+                VmuxTeamHookTap.shared.observe(canonical)
                 let decision = notifications.apply(canonical)
                 if decision.disposition != .stale, decision.projectsLifecycle,
                    let application = Self.reduceIngest(notifications.lifecycleEvent(canonical), sourceKind: canonical.kind,

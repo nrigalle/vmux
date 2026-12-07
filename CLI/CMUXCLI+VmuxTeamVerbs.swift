@@ -203,7 +203,10 @@ extension CMUXCLI {
                     let ledger = snapshot.ledger()
                     let made = VmuxTeamFolder.automaticUnit(seat: seat.seat, caller: seat.parent, task: task, when: seat.openedAt, ledger: ledger)
                     if let line = made.line {
-                        rows.ledger = [line.row]
+                        // The seat starts on its unit at open (unit 5): its clock (`max=`, G1's
+                        // proof time) runs from now, and an idle seat that owes it is told.
+                        let start = VmuxLedgerLine(when: seat.openedAt, unit: line.unit, seat: seat.seat, event: "start", digest: VmuxLedger.none, proof: VmuxLedger.none, note: "started at open")
+                        rows.ledger = [line.row, start.row]
                         seat.unit = line.unit
                         said = "unit \(line.unit)"
                     } else if let open = ledger.units[seat.seat.lowercased()], open.closed.isEmpty {

@@ -1790,6 +1790,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if !isRunningUnderXCTest {
             SharedLiveAgentIndex.shared.scheduleRefreshIfStale()
             AgentMessageCenter.warmStoreOffMain()
+            // Vmux team board and lead notifier (unit 5): one 5 s tick, inert without a team.
+            VmuxTeamCenter.shared.start()
         }
 
         claimAuthCallbackURLSchemes()

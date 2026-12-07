@@ -28,7 +28,8 @@ public enum VmuxTeamMCP {
     /// What the client is told at `initialize`: how to read every tool's answer.
     public static let instructions = "Vmux team tools. Each runs `cmux team <verb>` from this pane and returns its output. "
         + "[exit 2] means refused by name, nothing written; [exit 3] a check-in. "
-        + "Helpers do the work; you decide and check. A result counts only with its proof."
+        + "Helpers do the work; you decide and check. A result counts only with its proof. "
+        + "Asked to take over a team whose lead quit: run `cmux team adopt` in this pane; it makes you lead and prints plan and board."
 
     /// One `cmux team` run of a tool call: its words after `team`. `planText`, when set, is
     /// written to a private file whose path is added as the last word (`plan set` reads a file).

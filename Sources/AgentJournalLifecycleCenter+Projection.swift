@@ -169,6 +169,8 @@ extension AgentJournalLifecycleCenter {
                     canonicalized(event, aliases: aliases),
                     state: state
                 ) else { continue }
+                // Vmux team board (unit 5): a restart keeps each seat's last hook fact.
+                VmuxTeamHookTap.shared.observe(canonical)
                 let decision = notifications.apply(canonical)
                 if decision.disposition != .stale, decision.projectsLifecycle {
                     reducer.apply(notifications.lifecycleEvent(canonical), to: &state)

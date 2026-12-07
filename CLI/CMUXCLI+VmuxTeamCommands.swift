@@ -158,8 +158,14 @@ extension CMUXCLI {
         // directly in its root, next to `by-pane/`, so that root decides (the hook's rule,
         // VmuxTeamHook). Unit 2 live check: a helper's `team send LEAD` found no team without it.
         let root = VmuxTeamOrderCheck.root(forTeamFolder: seatFolder, fallbackRoot: VmuxTeamFolder.standardRoot(environment: env))
+        let stable = env["CMUX_STABLE_SURFACE_ID"].flatMap { $0.isEmpty ? nil : $0 }
+        // A seat the app restored lost VMUX_TEAM_CONFIG: its pane's record finds a named team's
+        // folder, and that folder's own team.toml its configured lead (unit 5).
+        if path == nil, folderOption == nil, let located = VmuxTeamFolder.locate(folderOption: nil, stableSurfaceID: stable, seatFolder: seatFolder, root: root),
+           located.layout == .named {
+            path = VmuxTeamIdentity.configPath(folder: located.folder, environment: env)
+        }
         guard let given = path else {
-            let stable = env["CMUX_STABLE_SURFACE_ID"].flatMap { $0.isEmpty ? nil : $0 }
             let store = VmuxTeamFolder.locate(folderOption: folderOption, stableSurfaceID: stable, seatFolder: seatFolder, root: root) ?? VmuxTeamFolder.at(cwd, root: root)
             return VmuxTeamFiles(config: VmuxTeamConfig(values: [:]), configPath: "", store: store)
         }

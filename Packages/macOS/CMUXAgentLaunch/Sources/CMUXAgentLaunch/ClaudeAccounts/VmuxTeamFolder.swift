@@ -197,9 +197,9 @@ public struct VmuxTeamFolder: Equatable, Sendable {
     /// and rewrites the snapshot by atomic rename. A `body` that throws writes nothing. Returns
     /// the new snapshot. O(new bytes + snapshot); the lock is held for that time only.
     /// With `rebuild`, the logs are replayed from their first bytes (`fsck`); the app's
-    /// needs-now lines are kept.
+    /// needs-now lines are kept. `needsNow` replaces them (the app's notifier, unit 5).
     @discardableResult
-    public func update(rebuild: Bool = false, _ body: (VmuxTeamSnapshot) throws -> Rows) throws -> VmuxTeamSnapshot {
+    public func update(rebuild: Bool = false, needsNow: [String]? = nil, _ body: (VmuxTeamSnapshot) throws -> Rows) throws -> VmuxTeamSnapshot {
         try FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: true)
         let descriptor = open(lock, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
         guard descriptor >= 0 else { throw StoreError(description: "cannot open the team lock \(lock): \(String(cString: strerror(errno)))") }
@@ -215,6 +215,7 @@ public struct VmuxTeamFolder: Equatable, Sendable {
         try Self.append(rows.ledger.joined(), to: ledger)
         try Self.append(rows.seats.joined(), to: seats)
         current = try caughtUp(from: current)
+        if let needsNow { current.needsNow = needsNow }
         current.updatedAt = VmuxTeamSeats.stamp()
         try current.encoded().write(to: URL(fileURLWithPath: snapshot), options: .atomic)
         return current
