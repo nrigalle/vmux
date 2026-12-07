@@ -1,7 +1,7 @@
 // One busy hour of real agent panes, for the team-tune wake-count replay (VmuxTeamTuneTests).
 //
 // Source: the staging Vmux app's agent journal (a copy, read 7 Dec 2026), 11:00-12:00Z, every pane
-// with a non-subagent event in that hour (33 Claude panes of the polygon mesh and Vmux teams).
+// with a non-subagent event in that hour (33 Claude panes of two live teams).
 // Each event was folded with the team fold's transition table and kept only when the pane's
 // phase changed; pane ids are replaced by P01... in order of first event. One line a pane:
 // `offset_s:code` tokens from the hour's start, the first one the pane's state when the hour began.

@@ -4,7 +4,7 @@ import Testing
 
 /// Team-tune (7 Dec 2026): a seat is `idle-owes` only after a grace of idle time, and a busy hour
 /// wakes the lead only for the facts that need it. On main 8fecddcf59b a seat was `idle-owes` the
-/// moment its turn ended, so the lead was woken ~30 s after any turn end (the polygon team's
+/// moment its turn ended, so the lead was woken ~30 s after any turn end (a large team's
 /// digests of 13:52-13:53Z: "RB-CUR idle 12s", "ACC-BASE idle 29s"). CPU only (string, file and
 /// fold work on a scratch root; a GPU has nothing to do here); the whole suite runs in about a
 /// second, the replay being 720 ticks of 34 seats.
