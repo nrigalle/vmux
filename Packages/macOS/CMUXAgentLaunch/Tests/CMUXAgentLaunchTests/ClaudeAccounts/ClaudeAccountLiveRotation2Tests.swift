@@ -2,18 +2,18 @@ import CMUXAgentLaunch
 import Foundation
 import Testing
 
-/// The live failure of 6 Dec 2026, 14:31-14:33Z on the polygon team's lead (session e6306aa5),
+/// The live failure of 6 Dec 2026, 14:31-14:33Z on a team lead (session 0a0a0a0a),
 /// from `~/.vmux/claude-accounts/switch.log`:
-///   14:33:18Z launch-keep session=e6306aa5 slot=1          (relaunched there by seat_move.sh)
-///   14:33:27Z watch-move session=e6306aa5 record=cd413674
-///   14:33:27Z mark-out session=e6306aa5 slot=1 reason=seven_day reset=2026-12-08T21:00:00Z
-///   14:33:27Z move session=e6306aa5 from=1 to=3              (on claude-opus-5-5)
+///   14:33:18Z launch-keep session=0a0a0a0a slot=1          (relaunched there by seat_move.sh)
+///   14:33:27Z watch-move session=0a0a0a0a record=cd413674
+///   14:33:27Z mark-out session=0a0a0a0a slot=1 reason=seven_day reset=2026-12-08T21:00:00Z
+///   14:33:27Z move session=0a0a0a0a from=1 to=3              (on claude-opus-5-5)
 /// Record cd413674 was written at 14:32:09.277Z by the earlier process on `default` (its weekly
 /// reset is Dec 8 21:00Z), and the seat was launched on claude-fable-5-2 while slots 1 and 4
 /// still had Fable. Also: the seat had been started as `claude --session-id <id>` with no hooks.
 @Suite("ClaudeAccountLiveRotation2")
 struct ClaudeAccountLiveRotation2Tests {
-    static let session = "e6306aa5-41ec-494d-8146-e2f69b6f80da"
+    static let session = "0a0a0a0a-1111-4222-8333-444444444444"
     static let record = "cd413674-ff2b-4c5e-b961-7f169fddc8bf"
     /// 14:32:09.277Z, 14:33:18Z, 14:33:27Z on 6 Dec 2026.
     static let recordAt: Double = 1_796_567_529.277

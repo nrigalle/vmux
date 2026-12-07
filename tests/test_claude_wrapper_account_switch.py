@@ -760,7 +760,7 @@ def check_fable_move(
     checks.expect(seen == (slot, str(harness.accounts / slot)), f"fable: slot {seen}")
 
 
-# The live limit record of 6 Dec 2026, 14:32:09Z (polygon lead, account default), cut to
+# The live limit record of 6 Dec 2026, 14:32:09Z (a team lead, account default), cut to
 # the fields the reader uses; its stamp and reset are set per run.
 LIVE_QUOTA: dict[str, object] = {
     "status": "rejected",
@@ -828,7 +828,7 @@ def scenario_stale_record_after_relaunch(checks: Checks) -> None:
 
 
 SLEEPER_C = "#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n"
-ADOPTED = "e6306aa5-41ec-494d-8146-e2f69b6f80da"
+ADOPTED = "0a0a0a0a-1111-4222-8333-444444444444"
 
 
 def start_unhooked_claude(harness: Harness) -> subprocess.Popen[bytes]:
