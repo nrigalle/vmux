@@ -90,13 +90,13 @@ struct VmuxTeamMCPTests {
         #expect(Self.words("team_task", ["action": "drop", "unit": "u1", "note": "not needed"]) == [["ledger", "u1", "dropped", "-", "-", "not needed"]])
     }
 
-    /// What no verb can take is refused by name, nothing run. Counter-examples: a STOP order
-    /// sent as a plain note (`send` has no kinds until unit 2), two seats to wait on (the verb
-    /// takes one), text and step together, an unknown action or tool.
+    /// What no verb can take is refused by name, nothing run. Counter-examples: an unknown
+    /// kind, two seats to wait on (the verb takes one), text and step together, an unknown
+    /// action or tool. A STOP, an order, a block or an explicit note keep their kind on `send`
+    /// (unit 2): never a plain note, which would drop what a STOP means.
     @Test func whatNoVerbTakesIsRefusedByName() throws {
-        for kind in ["order", "blocked", "stop"] {
-            let text = try #require(Self.refusal("team_send", ["to": "A", "text": "halt", "kind": kind]))
-            #expect(text.hasPrefix("REFUSED team_send kind=\(kind): not built yet (unit 2 of the team design)"))
+        for kind in ["note", "order", "blocked", "stop"] {
+            #expect(Self.words("team_send", ["to": "A", "text": "halt", "kind": kind]) == [["send", "A", "halt", "--kind", kind]])
         }
         #expect(Self.refusal("team_send", ["to": "A", "text": "x", "kind": "shout"])?.hasPrefix("REFUSED team_send: kind 'shout'") == true)
         #expect(Self.refusal("team_wait", ["on": ["A", "B"]])?.hasPrefix("REFUSED team_wait") == true)

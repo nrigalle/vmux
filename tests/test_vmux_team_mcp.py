@@ -46,6 +46,8 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z|\b\d\d:\d\d:\d\dZ
 PLAN_FILE = re.compile(r"\S*vmux-team-mcp-\d+-[0-9A-Fa-f-]+/plan\.md")
 # Each twin's files have their own inodes (snapshot and read-mark covers record them).
 INODE = re.compile(r'"inode" ?: ?\d+')
+# The scripts' checkpoint keeps the second of its last write (unit 2 exports it).
+LAST_ATTEMPT = re.compile(r'"last_attempt" ?: ?\d+')
 PLAN = "# Ship the team tools\n- [ ] build\n- [ ] check\n"
 REFUSED = "[exit 2: refused, nothing written]"
 Arguments = Mapping[str, object]
@@ -160,7 +162,11 @@ class Team:
         header = f'[team]\nfolder = "{self.folder}"\n'
         text = TEAM_TOML.replace("[team]\n", header)
         _ = self.config.write_text(text, encoding="utf-8")
-        self.answers: dict[str, object] = {}
+        # Unit 2: team messages ride the app's journal; this fake stores each one.
+        self.answers: dict[str, object] = {
+            "agent.message.send": {"id": "m0001-0000", "state": "queued"},
+            "agent.message.list": {"messages": []},
+        }
         socket = str(self.root / "app.sock")
         self.server: FakeAppServer = FakeAppServer(socket, self.answers)
         self.thread: threading.Thread = threading.Thread(
@@ -225,6 +231,7 @@ class Team:
         for path in {str(self.root), str(self.root.resolve())}:
             text = text.replace(path, "ROOT")
         text = INODE.sub('"inode":N', PLAN_FILE.sub("PLANFILE", text))
+        text = LAST_ATTEMPT.sub('"last_attempt":N', text)
         return STAMP.sub("T", text)
 
     def files(self) -> dict[str, str]:
@@ -396,15 +403,20 @@ class TeamMCPTest(unittest.TestCase):
         assert refused.endswith(REFUSED), refused
 
     def test_send_and_ask_are_their_verbs(self):
-        """team_send kinds note and ask answer and write as `send` and `ask`."""
+        """team_send with no kind, a note and an ask answer and write as their verbs."""
         note = "builder=B checkers=LEAD-X lander=- setup"
         self.both("ledger", "u0", "spec", "-", "-", note)
+        self.seat_rows(("LEAD-X", "-"), ("A", "LEAD-X"))
         sent = {"to": "A", "text": "hello"}
-        _ = self.same("team_send", sent, ["send", "A", "hello"])
+        said = self.same("team_send", sent, ["send", "A", "hello"])
+        assert "SENT A: message m0001-00 queued (order" in said, said
         assert self.teams[0].methods() == self.teams[1].methods()
+        noted = {"to": "A", "text": "fyi", "kind": "note"}
+        said = self.same("team_send", noted, ["send", "A", "fyi", "--kind", "note"])
+        assert "SENT A: message m0001-00 queued (note)" in said, said
         ask = {"to": "lead", "text": "which?", "kind": "ask"}
         asked = self.same("team_send", ask, ["ask", "which?"], seat="A")
-        assert "ask: not built yet (unit 2 of the team design)" in asked, asked
+        assert "ASKED LEAD-X: message m0001-00 queued (ask)" in asked, asked
 
     def test_open_refusals_are_the_open_verb(self):
         """team_open refuses as `open` does: a missing brief, an unbuilt kind."""
@@ -416,20 +428,28 @@ class TeamMCPTest(unittest.TestCase):
         kind = self.same("team_open", codex, [*words, "codex"])
         assert "unit 8 of the team design" in kind, kind
 
-    def test_stop_order_is_refused_not_sent_as_a_note(self):
-        """Kind stop has no CLI form yet: refused by name, nothing written."""
-        team = self.teams[0]
-        before = team.files()
-        session = team.session()
+    def test_stop_order_is_sent_with_its_kind(self):
+        """A STOP keeps its kind on `send --kind stop` (unit 2): never a plain note."""
+        self.seat_rows(("A", "LEAD-X"))
         stop = {"to": "A", "text": "halt", "kind": "stop"}
-        try:
-            text, is_error = session.call("team_send", stop)
-        finally:
-            _ = session.close()
-        assert is_error, text
-        assert "not built yet (unit 2 of the team design)" in text, text
-        assert team.files() == before
-        assert team.methods() == []
+        said = self.same("team_send", stop, ["send", "A", "halt", "--kind", "stop"])
+        assert "SENT A: message m0001-00 queued (stop" in said, said
+        asked = cast(
+            "list[tuple[str, dict[str, object]]]", self.teams[0].server.requests
+        )
+        sends = [params for method, params in asked if method == "agent.message.send"]
+        assert [(p["kind"], p["body"]) for p in sends] == [("stop", "halt")], sends
+
+    def seat_rows(self, *seats: tuple[str, str]) -> None:
+        """Write an open registry row (seat, parent) on a fake pane in both twins."""
+        for index, (seat, parent) in enumerate(seats):
+            surface = f"0A0A0A0A-1111-4111-8111-{index:012d}"
+            cells = ["2026-12-06T12:00:00Z", seat, "open", "W", surface, "surface:7"]
+            cells += ["-", "builder", "m", "1", "s-1", parent, "claude", "-"]
+            for team in self.teams:
+                registry = team.folder / "state" / "seats.tsv"
+                with registry.open("a", encoding="utf-8") as book:
+                    _ = book.write("\t".join(cells) + "\n")
 
     def test_status_ack_and_close_are_their_verbs(self):
         """team_status with an ack runs `ack` then `status`; team_close is `close`."""

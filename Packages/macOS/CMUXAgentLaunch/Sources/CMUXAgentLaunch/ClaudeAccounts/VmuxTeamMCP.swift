@@ -6,9 +6,8 @@ import Foundation
 // judges, gates, refuses and writes. Nothing here re-implements a verb, so a refusal, a gate or
 // a later unit's change reaches the tools with no edit here. A verb another unit has not built
 // yet answers its own refusal by name (ask, ack: "not built yet (unit N ...)").
-// One exception, by necessity: team_send kinds order, blocked and stop have no CLI form yet
-// (unit 2 adds them to `send`); they are refused by name here instead of going out as a plain
-// note, which would silently drop a STOP.
+// team_send's kind goes to `send --kind K` (unit 2), so an order, a block or a STOP keeps what
+// it means; with no kind given, `send` picks it (an order to the caller's own helper).
 // Pure: tool definitions, argument -> words, the JSON-RPC exchange and the result text. The
 // CLI (CLI/CMUXCLI+VmuxTeamMCP.swift) runs the processes. Every descriptive text of the tool
 // list, the server's instructions included, stays within 3,500 UTF-8 bytes (DESIGN.md §1),
@@ -147,7 +146,7 @@ public enum VmuxTeamMCP {
             if let cwd = word("cwd") { words += ["--cwd", cwd] }
             return .success([Run(words)])
         case "team_send":
-            return sendRuns(to: word("to"), text: word("text"), kind: word("kind") ?? "note")
+            return sendRuns(to: word("to"), text: word("text"), kind: word("kind"))
         case "team_task":
             return taskRuns(arguments, caller: caller)
         case "team_status":
@@ -167,17 +166,17 @@ public enum VmuxTeamMCP {
         }
     }
 
-    /// team_send: a note is `send`, a question is `ask`; the kinds `send` cannot carry yet are
-    /// refused by name (sending them as a note would lose what they mean).
-    private static func sendRuns(to: String?, text: String?, kind: String) -> Result<[Run], Refusal> {
+    /// team_send: a question is `ask`; every other kind is `send ... --kind K` (unit 2), and no
+    /// kind is `send` alone, whose default is an order to the caller's own helper, else a note.
+    private static func sendRuns(to: String?, text: String?, kind: String?) -> Result<[Run], Refusal> {
         switch kind {
-        case "note":
+        case nil:
             return .success([Run(["send"] + [to, text].compactMap(\.self))])
         case "ask":
             return .success([Run(["ask"] + [text].compactMap(\.self))])
-        case "order", "blocked", "stop":
-            return .failure(Refusal(text: "REFUSED team_send kind=\(kind): not built yet (unit 2 of the team design); nothing sent. Send it as a note."))
-        default:
+        case let kind? where ["note", "order", "blocked", "stop"].contains(kind):
+            return .success([Run(["send"] + [to, text].compactMap(\.self) + ["--kind", kind])])
+        case let kind?:
             return .failure(Refusal(text: "REFUSED team_send: kind '\(kind)' is none of note, order, ask, blocked, stop; nothing sent"))
         }
     }
