@@ -232,7 +232,8 @@ extension TerminalController: ControlSystemContext {
                 url: browserPanel?.currentURL?.absoluteString,
                 renderHealthRawValue: (panel as? TerminalPanel)?.surface.renderHealth.rawValue,
                 dockScopeRawValue: surface.dockScopeRawValue,
-                filePath: panel.flatMap(Self.controlSurfaceFilePath)
+                filePath: panel.flatMap(Self.controlSurfaceFilePath),
+                stableSurfaceID: (panel as? TerminalPanel)?.stableSurfaceId
             )
             if let paneUUID = surface.paneID {
                 surfacesByPane[paneUUID, default: []].append(node)

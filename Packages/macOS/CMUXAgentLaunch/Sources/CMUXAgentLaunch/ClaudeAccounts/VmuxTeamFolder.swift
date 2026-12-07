@@ -19,6 +19,12 @@ import Foundation
 // A team whose `team.toml` names a folder keeps it, as round 2 did: the same files under its
 // `state/`, and its lock is `state/ledger.lock`, the team scripts' own, so the commands and the
 // scripts still exclude each other.
+// An attached team (`cmux team attach`, VmuxTeamAttach) is a folder team run by its own scripts
+// that Vmux was bound to without writing in its folder: its ledger stays the folder's
+// `state/ledger.tsv` (read, and appended to only by the verbs a seat runs, under the scripts'
+// lock), and every Vmux file (registry, snapshot, wakes, board, cursors, plan log) lives in the
+// store folder `<root>/<attach id>/`, whose `attach` file points back to the folder. The attach
+// id is a hash of the folder's path, so `at(folder)` finds it with one read, whoever asks.
 //
 // Costs: an append is O(new bytes + snapshot), a delta read O(new bytes), a pane lookup one
 // small read. Only `fsck` replays a log from its first byte.
@@ -29,6 +35,8 @@ public struct VmuxTeamFolder: Equatable, Sendable {
     public enum Layout: String, Sendable {
         case store
         case named
+        /// A folder team bound by `cmux team attach`: ledger in the folder, Vmux files in the store.
+        case attached
     }
 
     /// The rows one locked append adds to each log, each with its line break.
@@ -67,29 +75,78 @@ public struct VmuxTeamFolder: Equatable, Sendable {
     /// The ledger's configured lead (a team file's `[team] lead`), nil when none: the snapshot
     /// replays with it.
     public var ledgerLead: String?
+    /// An attached team's pointer (`<store folder>/attach`): its store folder, team file and
+    /// plan file; nil for the other layouts.
+    public var attachment: VmuxTeamAttachment?
 
     /// A team folder with an explicit layout.
-    public init(folder: String, layout: Layout, root: String, ledgerLead: String? = nil) {
+    public init(folder: String, layout: Layout, root: String, ledgerLead: String? = nil, attachment: VmuxTeamAttachment? = nil) {
         self.folder = folder
         self.layout = layout
         self.root = root
         self.ledgerLead = ledgerLead
+        self.attachment = attachment
     }
 
     // MARK: Paths
 
-    /// The team id: the store folder's name (its lead's stable pane id), else the folder path.
-    public var id: String { layout == .store ? (folder as NSString).lastPathComponent : folder }
-    /// The folder of the logs, the snapshot, the lock and the cursors.
-    public var state: String { layout == .store ? folder : folder + "/state" }
-    public var ledger: String { state + "/ledger.tsv" }
+    /// The team id: the store folder's name (its lead's stable pane id, or an attached team's
+    /// attach id), else the folder path.
+    public var id: String {
+        switch layout {
+        case .store: return (folder as NSString).lastPathComponent
+        case .named: return folder
+        case .attached: return ((attachment?.store ?? folder) as NSString).lastPathComponent
+        }
+    }
+    /// The folder of the logs, the snapshot, the lock and the cursors: an attached team's are in
+    /// its store folder, never in the team folder.
+    public var state: String {
+        switch layout {
+        case .store: return folder
+        case .named: return folder + "/state"
+        case .attached: return attachment?.store ?? folder + "/state"
+        }
+    }
+    /// The team scripts' own state folder (their read marks and wake locks); a store team's
+    /// state folder plays that part.
+    public var scriptsState: String { layout == .store ? folder : folder + "/state" }
+    /// The ledger: an attached team's is the folder's own, shared with its scripts.
+    public var ledger: String { layout == .attached ? scriptsState + "/ledger.tsv" : state + "/ledger.tsv" }
     public var seats: String { state + "/seats.tsv" }
     public var wakes: String { state + "/wakes.tsv" }
-    public var plan: String { state + "/plan.md" }
+    /// The plan: an attached team's is its team file's `[team] plan`, else the folder's plan.md
+    /// when it exists, else plan.md in its store folder (where `team plan set` then writes, so
+    /// a plan written through Vmux never lands in the folder unasked). One stat.
+    public var plan: String {
+        guard layout == .attached else { return state + "/plan.md" }
+        if let configured = attachment?.plan, !configured.isEmpty { return configured }
+        let own = folder + "/plan.md"
+        return FileManager.default.fileExists(atPath: own) ? own : state + "/plan.md"
+    }
     public var planLog: String { state + "/plan.log" }
     public var snapshot: String { state + "/snapshot.json" }
     /// The one lock of every append: `team.lock`, or the scripts' `ledger.lock` in a named folder.
-    public var lock: String { state + (layout == .store ? "/team.lock" : "/ledger.lock") }
+    /// An attached team takes the scripts' lock when they made one (never creating it in their
+    /// folder), else its store's `team.lock`.
+    public var lock: String {
+        switch layout {
+        case .store: return state + "/team.lock"
+        case .named: return state + "/ledger.lock"
+        case .attached:
+            let scripts = scriptsState + "/ledger.lock"
+            return FileManager.default.fileExists(atPath: scripts) ? scripts : state + "/team.lock"
+        }
+    }
+    /// The team file of a named or attached team: the attach pointer's, else `VMUX_TEAM_CONFIG`,
+    /// else `team.toml` in the folder; nil for a store team.
+    public func teamFile(environment: [String: String]) -> String? {
+        switch layout {
+        case .store: return nil
+        case .attached where attachment?.config.isEmpty == false: return attachment?.config
+        default: return environment["VMUX_TEAM_CONFIG"].flatMap { $0.isEmpty ? nil : $0 } ?? folder + "/team.toml"
+        }
+    }
 
     /// The bytes of each log a seat's last digest covered.
     public func cursor(_ seat: String) -> String { state + "/cursor/" + seat }
@@ -132,11 +189,26 @@ public struct VmuxTeamFolder: Equatable, Sendable {
         return VmuxTeamFolder(folder: canonical((base as NSString).appendingPathComponent(teamID)), layout: .store, root: base)
     }
 
-    /// The team at `folder`: a store folder when it lies directly in the root, else a named one.
+    /// The team at `folder`: a store folder when it lies directly in the root (an attached
+    /// team's store folder reads as that team), an attached team when its store folder points
+    /// back to it, else a named one. One small read beyond the path work.
     public static func at(_ folder: String, root: String) -> VmuxTeamFolder {
         let path = canonical(folder)
         let base = canonical(root)
-        return VmuxTeamFolder(folder: path, layout: (path as NSString).deletingLastPathComponent == base ? .store : .named, root: base)
+        if (path as NSString).deletingLastPathComponent == base {
+            if let attachment = VmuxTeamAttachment.read(store: path) { return attached(attachment, root: base) }
+            return VmuxTeamFolder(folder: path, layout: .store, root: base)
+        }
+        let store = (base as NSString).appendingPathComponent(VmuxTeamAttachment.id(folder: path))
+        if let attachment = VmuxTeamAttachment.read(store: store), canonical(attachment.folder) == path {
+            return attached(attachment, root: base)
+        }
+        return VmuxTeamFolder(folder: path, layout: .named, root: base)
+    }
+
+    /// The attached team a pointer describes.
+    static func attached(_ attachment: VmuxTeamAttachment, root: String) -> VmuxTeamFolder {
+        VmuxTeamFolder(folder: canonical(attachment.folder), layout: .attached, root: root, ledgerLead: attachment.lead.isEmpty ? nil : attachment.lead, attachment: attachment)
     }
 
     /// The caller's team when no team file names one: an explicit `--folder`, else the team its

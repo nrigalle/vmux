@@ -42,6 +42,9 @@ public struct ControlSystemTreeSurfaceNode: Sendable, Equatable {
     public let dockScopeRawValue: String?
     /// The file shown by a Markdown or file preview surface, else `nil`.
     public let filePath: String?
+    /// The terminal's restart-stable pane id (`CMUX_STABLE_SURFACE_ID` of its processes), else
+    /// `nil`; runtime ids are re-minted at a restore, this one is not (`cmux team attach`).
+    public let stableSurfaceID: UUID?
 
     /// Creates a surface node.
     ///
@@ -60,6 +63,7 @@ public struct ControlSystemTreeSurfaceNode: Sendable, Equatable {
     ///   - url: For browsers, the current URL string.
     ///   - dockScopeRawValue: The Dock scope for a Dock-hosted surface.
     ///   - filePath: The file shown by a Markdown or file preview surface.
+    ///   - stableSurfaceID: The terminal's restart-stable pane id.
     public init(
         surfaceID: UUID,
         index: Int,
@@ -75,7 +79,8 @@ public struct ControlSystemTreeSurfaceNode: Sendable, Equatable {
         url: String?,
         renderHealthRawValue: String? = nil,
         dockScopeRawValue: String? = nil,
-        filePath: String? = nil
+        filePath: String? = nil,
+        stableSurfaceID: UUID? = nil
     ) {
         self.surfaceID = surfaceID
         self.index = index
@@ -92,5 +97,6 @@ public struct ControlSystemTreeSurfaceNode: Sendable, Equatable {
         self.renderHealthRawValue = renderHealthRawValue
         self.dockScopeRawValue = dockScopeRawValue
         self.filePath = filePath
+        self.stableSurfaceID = stableSurfaceID
     }
 }

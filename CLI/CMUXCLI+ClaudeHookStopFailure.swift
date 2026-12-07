@@ -1458,7 +1458,7 @@ extension CMUXCLI {
             print(stopped.flatMap { $0 }.map { "team \"\($0.name)\" stopped" } ?? "no team is started in this workspace")
         case "idle-gate":
             runVmuxTeamIdleGate(args: Array(commandArgs.dropFirst()))
-        case "start", "open", "send", "deliver", "ledger", "idle", "ls", "wait", "close", "watch", "ask", "report", "ack", "adopt", "revive", "mcp":
+        case "start", "open", "send", "deliver", "ledger", "idle", "ls", "wait", "close", "watch", "ask", "report", "ack", "adopt", "revive", "mcp", "attach":
             // These need the app socket (`runVmuxTeamManagement`, `runVmuxTeamStart`).
             return false
         default:
@@ -1484,6 +1484,8 @@ extension CMUXCLI {
            cmux team close <SEAT>
            cmux team watch [--every <s>]     (tells a stalled unit's builder and lead, once per limit)
            cmux team plan [set <file> | step <n>]   | fsck   (the lead's plan; rebuild the snapshot from the logs)
+           cmux team attach [--config <team.toml>] [--lead <SEAT>] | detach [--config <team.toml>]
+                (binds a folder team run by its own scripts, from its team file and its panes; writes nothing in its folder)
            (all read --config, else $VMUX_TEAM_CONFIG, else the started team's file, else run on defaults in --folder,
             else in this pane's team in ~/.vmux/teams (by stable pane id), else in a new team this pane leads)
     """

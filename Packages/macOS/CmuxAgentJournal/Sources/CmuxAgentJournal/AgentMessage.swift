@@ -133,8 +133,11 @@ public enum AgentMessageTeamKind {
     public static let ask = "ask"
     public static let blocked = "blocked"
     public static let stop = "stop"
-    /// Every kind a sender may give.
-    public static let all: Set<String> = [note, order, ask, blocked, stop]
+    /// Lines of a folder team's MAILBOX.md relayed by the app (`cmux team attach`): stored only
+    /// by the app's own relay; a socket sender that gives it is stored as a note.
+    public static let mailbox = "mailbox"
+    /// Every kind the journal stores.
+    public static let all: Set<String> = [note, order, ask, blocked, stop, mailbox]
 }
 
 /// What a sender supplies; the store assigns ids and timestamps.

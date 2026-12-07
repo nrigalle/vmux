@@ -146,6 +146,10 @@ extension TerminalController {
         var kind = Self.agentMessageTrimmed(params["kind"])
         var checkedSender: String?
         var orderCheck: String?
+        if kind == AgentMessageTeamKind.mailbox {
+            // Only the app's own relay (VmuxTeamMailRelay) stores relayed mailbox lines.
+            kind = AgentMessageTeamKind.note
+        }
         if kind == AgentMessageTeamKind.order || kind == AgentMessageTeamKind.stop {
             switch Self.vmuxTeamOrderVerdict(peer: SocketCommandTaskPolicy.peerProcessID, team: team, recipientStableId: recipient.stableSurfaceId) {
             case .checked(let seat):

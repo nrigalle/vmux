@@ -1497,6 +1497,7 @@
 		7EA4C0DE0000000000000B0B /* CMUXCLI+VmuxTeamMCP.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EA4C0DE0000000000000B0C /* CMUXCLI+VmuxTeamMCP.swift */; };
 		7EA4C0DE0000000000000B03 /* CMUXCLI+VmuxTeamOrders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EA4C0DE0000000000000B04 /* CMUXCLI+VmuxTeamOrders.swift */; };
 		7EA4C0DE0000000000000B0D /* CMUXCLI+VmuxTeamStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EA4C0DE0000000000000B0E /* CMUXCLI+VmuxTeamStatus.swift */; };
+		7EA4C0DE0000000000000B15 /* CMUXCLI+VmuxTeamAttach.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EA4C0DE0000000000000B16 /* CMUXCLI+VmuxTeamAttach.swift */; };
 		7EA4C0DE0000000000000B01 /* CMUXCLI+VmuxTeamStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EA4C0DE0000000000000B02 /* CMUXCLI+VmuxTeamStore.swift */; };
 		7EA4C0DE0000000000000A03 /* CMUXCLI+VmuxTeamVerbs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EA4C0DE0000000000000A04 /* CMUXCLI+VmuxTeamVerbs.swift */; };
 		C8923639133F158AF1B6A0FB /* CMUXCLI+VPN.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA475616EA96D1D0624FC0A1 /* CMUXCLI+VPN.swift */; };
@@ -6380,6 +6381,7 @@
 		7EA4C0DE0000000000000B0C /* CMUXCLI+VmuxTeamMCP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CMUXCLI+VmuxTeamMCP.swift"; sourceTree = "<group>"; };
 		7EA4C0DE0000000000000B04 /* CMUXCLI+VmuxTeamOrders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CMUXCLI+VmuxTeamOrders.swift"; sourceTree = "<group>"; };
 		7EA4C0DE0000000000000B0E /* CMUXCLI+VmuxTeamStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CMUXCLI+VmuxTeamStatus.swift"; sourceTree = "<group>"; };
+		7EA4C0DE0000000000000B16 /* CMUXCLI+VmuxTeamAttach.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CMUXCLI+VmuxTeamAttach.swift"; sourceTree = "<group>"; };
 		7EA4C0DE0000000000000B02 /* CMUXCLI+VmuxTeamStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CMUXCLI+VmuxTeamStore.swift"; sourceTree = "<group>"; };
 		7EA4C0DE0000000000000A04 /* CMUXCLI+VmuxTeamVerbs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CMUXCLI+VmuxTeamVerbs.swift"; sourceTree = "<group>"; };
 		EA475616EA96D1D0624FC0A1 /* CMUXCLI+VPN.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CMUXCLI+VPN.swift"; sourceTree = "<group>"; };
@@ -13051,6 +13053,7 @@
 				7EA4C0DE0000000000000B0A /* CMUXCLI+VmuxTeamLifecycle.swift */,
 				7EA4C0DE0000000000000B0C /* CMUXCLI+VmuxTeamMCP.swift */,
 				7EA4C0DE0000000000000B0E /* CMUXCLI+VmuxTeamStatus.swift */,
+				7EA4C0DE0000000000000B16 /* CMUXCLI+VmuxTeamAttach.swift */,
 				A64B5058972147F941BD6FA5 /* CMUXCLI+WindowDispatch.swift */,
 				E1A09ECE26DDC67D94CF18B1 /* CMUXCLI+Current.swift */,
 				A13385000000000000000001 /* CMUXCLI+Glaeda.swift */,
@@ -18417,6 +18420,7 @@
 				7EA4C0DE0000000000000B0B /* CMUXCLI+VmuxTeamMCP.swift in Sources */,
 				7EA4C0DE0000000000000B03 /* CMUXCLI+VmuxTeamOrders.swift in Sources */,
 				7EA4C0DE0000000000000B0D /* CMUXCLI+VmuxTeamStatus.swift in Sources */,
+				7EA4C0DE0000000000000B15 /* CMUXCLI+VmuxTeamAttach.swift in Sources */,
 				7EA4C0DE0000000000000B01 /* CMUXCLI+VmuxTeamStore.swift in Sources */,
 				7EA4C0DE0000000000000A03 /* CMUXCLI+VmuxTeamVerbs.swift in Sources */,
 				C8923639133F158AF1B6A0FB /* CMUXCLI+VPN.swift in Sources */,

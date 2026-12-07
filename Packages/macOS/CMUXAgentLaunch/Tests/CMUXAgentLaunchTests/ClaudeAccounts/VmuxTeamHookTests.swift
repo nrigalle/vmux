@@ -95,7 +95,7 @@ struct VmuxTeamHookTests {
         let line = VmuxTeamHook.planLine(plan: VmuxTeamPlanHead(head: long, step: 12, steps: 40, current: long), needsYou: 7)
         #expect(line.utf16.count <= 200 && line.hasSuffix("; needs you: 7") && line.contains("(step 12/40: "))
         #expect(!line.contains("\n"))
-        #expect(VmuxTeamHook.planLine(plan: nil, needsYou: 0) == "VMUX TEAM plan: none yet (cmux team plan set FILE); needs you: 0")
+        #expect(VmuxTeamHook.planLine(plan: nil, needsYou: 0) == "VMUX TEAM plan: no plan file yet; write one with team_plan (or cmux team plan set FILE); needs you: 0")
         #expect(VmuxTeamHook.planLine(plan: VmuxTeamPlanHead(head: "Done", step: 0, steps: 4, current: ""), needsYou: 2) == "VMUX TEAM plan: Done (all 4 steps done); needs you: 2")
     }
 

@@ -386,6 +386,10 @@ extension ControlCommandCoordinator {
         if let dockScope = node.dockScopeRawValue {
             item["dock_scope"] = .string(dockScope)
         }
+        // Terminals only, and only when known: an absent key reads as "not given" (older app).
+        if let stable = node.stableSurfaceID {
+            item["stable_surface_id"] = .string(stable.uuidString)
+        }
         return .object(item)
     }
 }

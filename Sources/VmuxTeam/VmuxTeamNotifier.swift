@@ -12,9 +12,12 @@ import Foundation
 //   its next prompt (F1). Nothing is typed;
 // - appends the wake lines to wakes.tsv, writes the "needs you now" lines into snapshot.json
 //   (the lead's hooks read them) and the seat states into board.json;
-// - keeps the memory trend of a store team (mem-trend.tsv, one reading a minute), which gate G2
-//   reads as it reads a named team's.
+// - keeps the memory trend of a store or attached team (mem-trend.tsv in its store folder, one
+//   reading a minute), which gate G2 reads as it reads a named team's;
+// - relays the new MAILBOX.md lines of an attached team's Claude seats through the journal
+//   (VmuxTeamMailRelay, on the scripts' own read mark): one stat a seat and tick otherwise.
 // It acts only for panes that belong to a team, so a Vmux without teams pays one stat a tick.
+// A detached team (its attach pointer gone) is dropped at the next tick.
 // Work runs on one utility queue; the main actor is visited once a tick to list the panes.
 
 /// The lead notifier and seat board of every team the app's panes belong to.
@@ -44,6 +47,8 @@ final class VmuxTeamCenter: @unchecked Sendable {
     /// What the center keeps of one team.
     final class Team {
         let store: VmuxTeamFolder
+        /// Mailbox signature of each seat after a relay pass that settled it (attached teams).
+        var mailSeen: [String: String] = [:]
         var notifier = VmuxTeamNotifier()
         var clock: VmuxTeamAwakeClock
         var wakesCover = VmuxTeamCover()
@@ -133,6 +138,8 @@ final class VmuxTeamCenter: @unchecked Sendable {
             missingSince[pane.stable] = nil
         }
         discoverTeams(root: root, stables: Array(live.keys))
+        // `cmux team detach` removed the pointer: that team is no longer the center's.
+        teams = teams.filter { $0.value.store.layout != .attached || VmuxTeamAttachment.read(store: $0.value.store.state) != nil }
         guard !teams.isEmpty else { return }
         let records = VmuxTeamHookTap.shared.records()
         let messages = AgentMessageCenter.store.messages(limit: 2_000)
@@ -203,7 +210,8 @@ final class VmuxTeamCenter: @unchecked Sendable {
         let needs = VmuxTeamSeatProjection.needsNow(board.facts)
         if needs != snapshot.needsNow { _ = try? team.store.update(needsNow: needs) { _ in VmuxTeamFolder.Rows() } }
         writeBoard(team, views: board.views, wall: wall)
-        if team.store.layout == .store, wall - team.lastTrend >= Self.trendEvery {
+        if team.store.layout == .attached { relayMail(team, snapshot: snapshot, live: live, wall: wall) }
+        if team.store.layout != .named, wall - team.lastTrend >= Self.trendEvery {
             team.lastTrend = wall
             writeTrend(team, wall: wall)
         }
@@ -246,6 +254,48 @@ final class VmuxTeamCenter: @unchecked Sendable {
             return nil
         } catch {
             return String(describing: error)
+        }
+    }
+
+    // MARK: Mail of an attached team
+
+    /// Relays each Claude seat's new mailbox lines (the lead's too) to its open pane as one
+    /// `mailbox` journal message, coalesced while one waits; Codex and agy seats keep their
+    /// scripts' typed delivery (no hook wakes them). A seat whose mailbox did not change since
+    /// a settled pass costs one stat. Outcomes go to the store's mail-relay.log.
+    private func relayMail(_ team: Team, snapshot: VmuxTeamSnapshot, live: [String: LivePane], wall: Double) {
+        for row in snapshot.seats + [snapshot.lead].compactMap({ $0 }) where row.kind == "claude" {
+            guard let pane = live[row.stableSurfaceID.uppercased()] else { continue }
+            let signature = VmuxTeamMailRelay.signature(seat: row.seat, folder: team.store.folder)
+            guard signature != nil, signature != team.mailSeen[row.seat] else { continue }
+            let outcome = VmuxTeamMailRelay.relay(seat: row.seat, folder: team.store.folder, now: wall) { batch in
+                let draft = AgentMessageDraft(senderName: batch.sender, recipientSurfaceId: pane.surface, recipientWorkspaceId: pane.workspace, body: batch.body,
+                                              kind: AgentMessageTeamKind.mailbox, team: team.store.folder, coalesceKey: "vmux-team-mailbox")
+                do {
+                    _ = try AgentMessageCenter.store.append(draft)
+                    return nil
+                } catch {
+                    return String(describing: error)
+                }
+            }
+            let line: String
+            switch outcome {
+            case .nothing:
+                team.mailSeen[row.seat] = signature
+                continue
+            case .young, .busy:
+                continue
+            case .covered(let lines):
+                team.mailSeen[row.seat] = signature
+                line = "covered\t\(lines.lowerBound)-\(lines.upperBound)\tby a typed ledger wake"
+            case .delivered(let batch):
+                team.mailSeen[row.seat] = signature
+                line = "delivered\t\(batch.lines.lowerBound)-\(batch.lines.upperBound)\tto \(pane.surface)"
+                publish("vmux.team.mailbox", team: team, payload: ["seat": row.seat, "lines": "\(batch.lines.lowerBound)-\(batch.lines.upperBound)"])
+            case .failed(let why):
+                line = "failed\t-\t\(why)"
+            }
+            try? VmuxTeamWakeLine.appendText("\(VmuxTeamSeats.stamp(Date(timeIntervalSince1970: wall)))\t\(row.seat)\t\(line)\n", to: team.store.state + "/mail-relay.log")
         }
     }
 

@@ -35,7 +35,9 @@ public struct VmuxTeamIdentity: Equatable, Sendable {
         }
         guard let found else { return nil }
         var store = VmuxTeamFolder.at(found.folder, root: root)
-        let config = store.layout == .named ? configPath(folder: store.folder, environment: environment) : nil
+        // An attached team's pointer names its team file; a named team's is found as before.
+        let config = store.layout == .attached ? store.attachment.flatMap { $0.config.isEmpty ? nil : $0.config } ?? configPath(folder: store.folder, environment: environment)
+            : store.layout == .named ? configPath(folder: store.folder, environment: environment) : nil
         if let config { store.ledgerLead = (try? VmuxTeamConfig(contentsOf: config))?.lead }
         return VmuxTeamIdentity(store: store, seat: found.seat, parent: found.parent, configPath: config, recorded: found.recorded)
     }

@@ -26,7 +26,8 @@ struct ControlCommandCoordinatorSystemTreeFilePathTests {
         type: String,
         title: String,
         paneID: UUID,
-        filePath: String?
+        filePath: String?,
+        stableSurfaceID: UUID? = nil
     ) -> ControlSystemTreeSurfaceNode {
         ControlSystemTreeSurfaceNode(
             surfaceID: id,
@@ -41,11 +42,29 @@ struct ControlCommandCoordinatorSystemTreeFilePathTests {
             tty: nil,
             isBrowser: false,
             url: nil,
-            filePath: filePath
+            filePath: filePath,
+            stableSurfaceID: stableSurfaceID
         )
     }
 
+    /// `cmux team attach` keys seats by their restart-stable pane id: a terminal that has one
+    /// carries `stable_surface_id`; a surface without one has no such key (an older app's tree).
+    @Test func terminalsCarryTheirStablePaneID() throws {
+        let stable = UUID()
+        let surfaces = try treeSurfaces(stable: stable)
+        #expect(surfaces.terminal["stable_surface_id"] == .string(stable.uuidString))
+        #expect(surfaces.markdown["stable_surface_id"] == nil)
+    }
+
     @Test func fileSurfacesEmitTheirPathAndOtherSurfacesEmitNull() throws {
+        let surfaces = try treeSurfaces(stable: nil)
+        #expect(surfaces.markdown["file_path"] == .string(surfaces.path))
+        #expect(surfaces.terminal["file_path"] == .null)
+        #expect(surfaces.terminal["stable_surface_id"] == nil)
+    }
+
+    /// The `system.tree` answer for one pane holding a Markdown preview and a terminal.
+    private func treeSurfaces(stable: UUID?) throws -> (markdown: [String: JSONValue], terminal: [String: JSONValue], path: String) {
         let context = FakeSystemTreeControlCommandContext()
         let coordinator = ControlCommandCoordinator(context: context)
         let windowID = UUID()
@@ -82,7 +101,7 @@ struct ControlCommandCoordinatorSystemTreeFilePathTests {
                                 selectedSurfaceID: markdownID,
                                 surfaces: [
                                     surfaceNode(id: markdownID, index: 0, type: "markdown", title: "handoff.md", paneID: paneID, filePath: path),
-                                    surfaceNode(id: terminalID, index: 1, type: "terminal", title: "zsh", paneID: paneID, filePath: nil),
+                                    surfaceNode(id: terminalID, index: 1, type: "terminal", title: "zsh", paneID: paneID, filePath: nil, stableSurfaceID: stable),
                                 ]
                             ),
                         ]
@@ -101,14 +120,13 @@ struct ControlCommandCoordinatorSystemTreeFilePathTests {
               case .object(let pane)? = panes.first,
               case .array(let surfaces)? = pane["surfaces"] else {
             Issue.record("Unexpected system.tree result: \(result)")
-            return
+            throw CancellationError()
         }
 
         let byID = Dictionary(uniqueKeysWithValues: surfaces.compactMap { surface -> (String, [String: JSONValue])? in
             guard case .object(let object) = surface, case .string(let id)? = object["id"] else { return nil }
             return (id, object)
         })
-        #expect(byID[markdownID.uuidString]?["file_path"] == .string(path))
-        #expect(byID[terminalID.uuidString]?["file_path"] == .null)
+        return (try #require(byID[markdownID.uuidString]), try #require(byID[terminalID.uuidString]), path)
     }
 }

@@ -48,26 +48,32 @@ struct VmuxTeamFiles {
     /// A seat's mailbox.
     func mailbox(_ seat: String) -> String { seatFolder(seat) + "/MAILBOX.md" }
     /// The seat's read mark, shared with the team scripts: the delivery lock, the checkpoint
-    /// (confirmed position) and its exported line count.
-    func seatLock(_ seat: String) -> String { state + "/ping-locks/" + seat }
-    func checkpoint(_ seat: String) -> String { state + "/ping-locks/" + seat + ".json" }
-    func readMark(_ seat: String) -> String { state + "/read-mark/" + seat }
+    /// (confirmed position) and its exported line count. An attached team's are its scripts'
+    /// own, in the folder's `state/`, never copies in the store.
+    func seatLock(_ seat: String) -> String { store.scriptsState + "/ping-locks/" + seat }
+    func checkpoint(_ seat: String) -> String { store.scriptsState + "/ping-locks/" + seat + ".json" }
+    func readMark(_ seat: String) -> String { store.scriptsState + "/read-mark/" + seat }
 }
 
 extension CMUXCLI {
     /// Options of the team commands that take a value.
-    static let vmuxTeamValueOptions: Set<String> = ["--config", "--folder", "--role", "--model", "--brief", "--workspace", "--minutes", "--timeout", "--children", "--every", "--kind", "--cwd", "--since"]
+    static let vmuxTeamValueOptions: Set<String> = ["--config", "--folder", "--role", "--model", "--brief", "--workspace", "--minutes", "--timeout", "--children", "--every", "--kind", "--cwd", "--since", "--lead"]
     /// Options of the team commands that take no value.
     static let vmuxTeamFlags: Set<String> = ["--if-idle", "--wait", "--json", "--md", "--force"]
     /// The verbs `runVmuxTeamManagement` handles (they need the app socket).
-    static let vmuxTeamVerbs: Set<String> = ["open", "send", "deliver", "ledger", "idle", "ls", "wait", "close", "watch", "ask", "report", "ack", "adopt", "revive", "mcp"]
+    static let vmuxTeamVerbs: Set<String> = ["open", "send", "deliver", "ledger", "idle", "ls", "wait", "close", "watch", "ask", "report", "ack", "adopt", "revive", "mcp", "attach"]
     /// The verbs `runVmuxTeamWithoutApp` handles: files only, no app socket (a hook must stay fast).
-    static let vmuxTeamFileVerbs: Set<String> = ["plan", "fsck", "floors", "hook", "status"]
+    static let vmuxTeamFileVerbs: Set<String> = ["plan", "fsck", "floors", "hook", "status", "detach"]
 
     /// Handles the team verbs that need the app; false for any other verb.
     func runVmuxTeamManagement(commandArgs: [String], client: SocketClient, jsonOutput: Bool = false) throws -> Bool {
         guard let verb = commandArgs.first, Self.vmuxTeamVerbs.contains(verb) else { return false }
         let args = Array(commandArgs.dropFirst())
+        // Attach names its team by the team file alone: no started team is needed or looked up.
+        if verb == "attach" {
+            runVmuxTeamAttach(args: args, client: client)
+            return true
+        }
         let words = Self.vmuxTeamPositional(args)
         let files = try vmuxTeamFiles(args)
         switch verb {
@@ -102,6 +108,10 @@ extension CMUXCLI {
         }
         if verb == "status" {
             runVmuxTeamStatus(words: words, args: args)
+            return true
+        }
+        if verb == "detach" {
+            runVmuxTeamDetach(args: args)
             return true
         }
         do {
@@ -162,8 +172,9 @@ extension CMUXCLI {
         // A seat the app restored lost VMUX_TEAM_CONFIG: its pane's record finds a named team's
         // folder, and that folder's own team.toml its configured lead (unit 5).
         if path == nil, folderOption == nil, let located = VmuxTeamFolder.locate(folderOption: nil, stableSurfaceID: stable, seatFolder: seatFolder, root: root),
-           located.layout == .named {
-            path = VmuxTeamIdentity.configPath(folder: located.folder, environment: env)
+           located.layout != .store {
+            // An attached team (`cmux team attach`) names its team file in its pointer.
+            path = located.attachment.flatMap { $0.config.isEmpty ? nil : $0.config } ?? VmuxTeamIdentity.configPath(folder: located.folder, environment: env)
         }
         guard let given = path else {
             let store = VmuxTeamFolder.locate(folderOption: folderOption, stableSurfaceID: stable, seatFolder: seatFolder, root: root) ?? VmuxTeamFolder.at(cwd, root: root)

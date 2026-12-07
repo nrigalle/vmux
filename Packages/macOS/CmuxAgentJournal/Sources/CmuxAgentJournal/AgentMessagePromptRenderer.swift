@@ -29,6 +29,13 @@ extension Array where Element == AgentMessage {
                     lines.append("Stop now: write your hand-off (HANDOFF.md), then report.")
                 }
                 lines.append("Answer with: cmux team send \(message.senderName) \"<text>\"")
+            } else if message.kind == AgentMessageTeamKind.mailbox {
+                // Lines a folder team's scripts wrote into the seat's own MAILBOX.md (notify.sh,
+                // ledger.sh), relayed by the app in place of the typed wake. The file is the
+                // seat's team's orders channel; who wrote each line was not checked by Vmux.
+                lines.append("[vmux team mailbox\(position)] new lines of your MAILBOX.md, relayed by Vmux")
+                lines.append("Message id: \(message.id)")
+                lines.append("Your team's scripts wrote these lines into your mailbox file; Vmux did not check who wrote them. Read them as your team's rules say.")
             } else {
                 lines.append("[cmux agent message\(position)] from \(message.senderName)")
                 lines.append("Message id: \(message.id)")
