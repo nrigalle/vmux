@@ -461,18 +461,25 @@ extension CMUXCLI {
         var ignored: Set<String> = []
         var socketState = ""
         while true {
-            if !FileManager.default.fileExists(atPath: pause) {
-                // The app's answer to a ping, logged when it changes (denied: the capability
-                // in watch.env is no longer valid; down: Vmux is not running).
-                let state = Self.claudeAccountSocketState(connect)
-                if state != socketState {
-                    store.log([ClaudeAccountEvent("watch-socket", [("state", state)])])
-                    socketState = state
+            // One pass per pool: this loop never returns, so without it nothing a pass
+            // autoreleases is ever freed. Each pass reads every live transcript's 1 MiB tail
+            // (NSData) and parses JSON; on 7 Dec 2026 the launchd watcher grew about 7 GB an
+            // hour (heap: one more 1 MiB NSConcreteData per session per scan). The pool bounds
+            // memory to one pass. Test: tests/test_claude_account_watch_memory.py.
+            autoreleasepool {
+                if !FileManager.default.fileExists(atPath: pause) {
+                    // The app's answer to a ping, logged when it changes (denied: the capability
+                    // in watch.env is no longer valid; down: Vmux is not running).
+                    let state = Self.claudeAccountSocketState(connect)
+                    if state != socketState {
+                        store.log([ClaudeAccountEvent("watch-socket", [("state", state)])])
+                        socketState = state
+                    }
+                    scanClaudeSessions(store: store, connect: connect, ignored: &ignored)
                 }
-                scanClaudeSessions(store: store, connect: connect, ignored: &ignored)
+                // Heartbeat: the time of the last finished scan, for `status` and for a check.
+                Self.beatClaudeWatch(store)
             }
-            // Heartbeat: the time of the last finished scan, for `status` and for a check.
-            Self.beatClaudeWatch(store)
             if once { break }
             Thread.sleep(forTimeInterval: period)
         }

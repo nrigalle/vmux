@@ -10,6 +10,8 @@
 # 4. Names it, gives it its own identity, turns off upstream updates, and seals it
 #    (ad hoc unless --sign names a signing identity).
 # 5. Copies it into the destination folder and registers it with Launch Services.
+# 6. Refreshes the account watcher's own copy of the cmux command (~/.vmux/claude-accounts/tool),
+#    when it exists and this is the default registered identity.
 #
 # It quits, kills and launches nothing. An app already at the destination is replaced only with
 # --replace, and is then moved into the build folder, never deleted.
@@ -190,6 +192,30 @@ if [[ "$REGISTER" -eq 1 ]]; then
   "$LSREGISTER" -f "$DEST_APP"
   "$LSREGISTER" -u "$STAGE" >/dev/null 2>&1 || true
 fi
+
+# 6. The account watcher (LaunchAgent ai.vmux.claude-account-watch) runs its own copy of the cmux
+# command, ~/.vmux/claude-accounts/tool/cmux, so it keeps running while the app is replaced. An
+# install refreshes that copy, else the watcher keeps old code (7 Dec 2026: a 16 Nov copy grew
+# about 7 GB an hour after the fix was installed in the app). Only for the default identity
+# registered here, and only where the copy exists. The old binary stays as cmux.previous (a hard
+# link: no copy). Kills nothing: the watcher runs the new copy from its next start.
+refresh_watch_tool() {
+  local app="$1" tool="$2" res
+  [[ -x "${tool}/cmux" ]] || return 0
+  step "Refreshing the account watcher's cmux copy in ${tool}"
+  for res in "${app}/Contents/Resources/"*.bundle; do
+    [[ -d "$res" ]] && /usr/bin/ditto "$res" "${tool}/$(basename "$res")"
+  done
+  /usr/bin/ditto "${app}/Contents/Resources/bin/cmux" "${tool}/.cmux.new"
+  "${tool}/.cmux.new" --version >/dev/null || fail "the new watcher copy does not run; ${tool}/cmux is unchanged"
+  ln -f "${tool}/cmux" "${tool}/cmux.previous"
+  mv -f "${tool}/.cmux.new" "${tool}/cmux"
+  echo "watcher copy refreshed; to run it now: launchctl kickstart -k gui/$(id -u)/ai.vmux.claude-account-watch"
+}
+if [[ "$SLUG" == vmux && "$REGISTER" -eq 1 ]]; then
+  refresh_watch_tool "$DEST_APP" "${HOME}/.vmux/claude-accounts/tool"
+fi
+
 echo
 echo "Installed ${DEST_APP}"
 echo "  bundle id ${BUNDLE_ID}, $("${DEST_APP}/Contents/Resources/bin/cmux" --version)"

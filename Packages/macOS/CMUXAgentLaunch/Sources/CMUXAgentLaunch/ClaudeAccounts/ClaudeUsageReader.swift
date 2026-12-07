@@ -216,15 +216,21 @@ public enum ClaudeUsageReader {
 
     /// Reads the last `maxBytes` of a file as whole lines (a partial first line is dropped).
     public static func tailLines(ofFileAt path: String, maxBytes: UInt64 = 1_024 * 1_024) -> [String] {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
-        defer { try? handle.close() }
-        let size = (try? handle.seekToEnd()) ?? 0
-        let from = size > maxBytes ? size - maxBytes : 0
-        try? handle.seek(toOffset: from)
-        let data = (try? handle.readToEnd()) ?? Data()
-        var lines = data.split(separator: 0x0A).map { String(decoding: $0, as: UTF8.self) }
-        if from > 0, !lines.isEmpty { lines.removeFirst() }
-        return lines
+        // The read's NSData (up to maxBytes) is autoreleased: drained here, a caller reading
+        // many transcripts in one pass (the account watcher: one or two tails per live
+        // session) holds one tail at a time, not all of them until its own pool drains.
+        // The returned lines are native Swift strings, freed by ARC.
+        autoreleasepool {
+            guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
+            defer { try? handle.close() }
+            let size = (try? handle.seekToEnd()) ?? 0
+            let from = size > maxBytes ? size - maxBytes : 0
+            try? handle.seek(toOffset: from)
+            let data = (try? handle.readToEnd()) ?? Data()
+            var lines = data.split(separator: 0x0A).map { String(decoding: $0, as: UTF8.self) }
+            if from > 0, !lines.isEmpty { lines.removeFirst() }
+            return lines
+        }
     }
 
     /// Parses Claude's ISO 8601 timestamps, with or without fractional seconds.
