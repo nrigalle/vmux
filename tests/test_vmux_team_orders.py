@@ -479,6 +479,55 @@ class TeamOrdersTest(unittest.TestCase):
         assert not (self.team / "seats" / "B" / "MAILBOX.md").exists()
         assert self.sent() == []
 
+    def test_a_launched_helper_answers_its_lead_without_the_teams_root(self) -> None:
+        """A helper's pane has VMUX_TEAM_FOLDER, not its opener's VMUX_TEAMS_DIR.
+
+        Live check of unit 2: HELPER-1's `cmux team send LEAD` found no team, because
+        the store folder was read as a named one. The folder's own root decides.
+        """
+        root = self.tmp / "scratch-teams"
+        lead_id = "2A99CCAD-418A-40C2-8234-129C717C6F49"
+        store = root / lead_id
+        (store / "seats" / "HELPER-1").mkdir(parents=True)
+        (root / "by-pane").mkdir()
+        _ = (root / "by-pane" / lead_id).write_text(f"{lead_id}\t{store}\tLEAD\t-\n")
+        lead = ["2026-12-06T23:36:17Z", "LEAD", "lead", WORKSPACE, SURFACE_LEAD, "-"]
+        lead += [lead_id, "lead", "-", "-", "-", "-", "-", "-"]
+        helper = ["2026-12-06T23:36:41Z", "HELPER-1", "open", WORKSPACE, SURFACE_A]
+        helper += ["surface:7", "-", "-", "m", "1", "s-1", "LEAD", "claude", "-"]
+        rows = "\t".join(lead) + "\n" + "\t".join(helper) + "\n"
+        _ = (store / "seats.tsv").write_text(rows)
+        built = self.helper_cli(store, "fsck")
+        assert built.returncode == 0, built.stdout + built.stderr
+        done = self.helper_cli(store, "send", "lead", "ORDER-1 received")
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "SENT LEAD: message m0001-00 queued (note)" in done.stdout
+        assert [(p["target"], p["from"]) for p in self.sent()] == [
+            (SURFACE_LEAD, "HELPER-1")
+        ]
+
+    def helper_cli(self, store: Path, *words: str) -> subprocess.CompletedProcess[str]:
+        """Run the CLI as a launched HELPER-1: its folder known, no teams root."""
+        keep = ("PATH", "TMPDIR", "USER", "LANG")
+        environment = {key: os.environ[key] for key in keep if key in os.environ}
+        environment |= {
+            "HOME": str(self.tmp / "home"),
+            "TEAM_SEAT": "HELPER-1",
+            "VMUX_TEAM_FOLDER": str(store),
+            "CMUX_CLI_SENTRY_DISABLED": "1",
+            "VMUX_CLAUDE_ACCOUNTS_DIR": str(self.tmp / "accounts"),
+            "CMUX_CLAUDE_HOOK_STATE_PATH": str(self.tmp / "hooks.json"),
+        }
+        command = [os.environ["CMUX_CLI_BIN"], "--socket", str(self.tmp / "app.sock")]
+        return subprocess.run(
+            [*command, "team", *words],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
 
 if __name__ == "__main__":
     _ = unittest.main()

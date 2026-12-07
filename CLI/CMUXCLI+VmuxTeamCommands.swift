@@ -154,7 +154,10 @@ extension CMUXCLI {
         let local = (folderOption ?? cwd) + "/team.toml"
         if path == nil, FileManager.default.isReadableFile(atPath: local) { path = local }
         let seatFolder = env["VMUX_TEAM_FOLDER"].flatMap { $0.isEmpty ? nil : absolute($0) }
-        let root = VmuxTeamFolder.standardRoot(environment: env)
+        // A launched seat does not inherit its opener's VMUX_TEAMS_DIR: a store folder lies
+        // directly in its root, next to `by-pane/`, so that root decides (the hook's rule,
+        // VmuxTeamHook). Unit 2 live check: a helper's `team send LEAD` found no team without it.
+        let root = VmuxTeamOrderCheck.root(forTeamFolder: seatFolder, fallbackRoot: VmuxTeamFolder.standardRoot(environment: env))
         guard let given = path else {
             let stable = env["CMUX_STABLE_SURFACE_ID"].flatMap { $0.isEmpty ? nil : $0 }
             let store = VmuxTeamFolder.locate(folderOption: folderOption, stableSurfaceID: stable, seatFolder: seatFolder, root: root) ?? VmuxTeamFolder.at(cwd, root: root)
